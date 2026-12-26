@@ -4,16 +4,28 @@ export type ToolMode =
   | 'conveyor'
   | 'hopper'
   | 'filter'
+  | 'emitter'
+  | 'sink'
+  | 'portal'
   | 'water'
   | 'snow'
   | 'lava'
   | 'steam'
   | 'oil'
   | 'mix'
+  | 'leaves'
+  | 'coal'
+  | 'acid'
+  | 'gas'
   | 'hand'
   | 'eraser';
 
-export type FilterElement = 'sand' | 'water' | 'snow' | 'lava' | 'steam' | 'oil' | 'mix';
+export type FilterElement = 'sand' | 'water' | 'snow' | 'lava' | 'steam' | 'oil' | 'mix' | 'leaves' | 'coal' | 'acid' | 'gas';
+
+/** Qué mueve la tolva: sólidos o líquidos (bomba) */
+export type HopperMode = 'solid' | 'liquid';
+
+export type EraseTarget = 'blocks' | 'elements';
 
 export type HopperDirection = 'up' | 'down' | 'left' | 'right';
 
@@ -25,10 +37,16 @@ export interface SimStats {
   steamCount: number;
   oilCount: number;
   mixCount: number;
+  leavesCount: number;
+  coalCount: number;
+  acidCount: number;
+  gasCount: number;
   blockCount: number;
   conveyorCount: number;
   hopperCount: number;
   filterCount: number;
+  holeCount: number;
+  portalCount: number;
   heldCount: number;
 }
 
@@ -49,7 +67,7 @@ export const MIN_TOOL_SIZE = 1;
 export const MAX_TOOL_SIZE = 80;
 
 export const SIZE_PRESETS: SizePreset[] = [
-  { id: 'small', label: 'Pequeño', size: 6 },
-  { id: 'medium', label: 'Mediano', size: 12 },
-  { id: 'large', label: 'Grande', size: 24 },
+  { id: 'small', label: 'Pequeño', size: 5 },
+  { id: 'medium', label: 'Mediano', size: 10 },
+  { id: 'large', label: 'Grande', size: 15 },
 ];
