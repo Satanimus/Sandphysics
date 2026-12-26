@@ -1,0 +1,6 @@
+{
+  "name": "Caja de Arena",
+  "description": "Prototipo pixel art de física 2D de arena cayendo con herramienta para recoger, levantar y soltar arena.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
