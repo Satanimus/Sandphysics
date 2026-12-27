@@ -17,6 +17,7 @@ interface SandCanvasProps {
   tool: ToolMode | null;
   filterElements: FilterElement[];
   emitterElement: FilterElement;
+  terrainElement: FilterElement;
   hopperMode: HopperMode;
   eraseTargets: EraseTarget[];
   toolSize: number;
@@ -140,6 +141,7 @@ export function SandCanvas({
   tool,
   filterElements,
   emitterElement,
+  terrainElement,
   hopperMode,
   eraseTargets,
   toolSize,
@@ -164,6 +166,7 @@ export function SandCanvas({
 
   const viewRef = useRef({ zoom: 1, panX: 0, panY: 0 });
   const touchMapRef = useRef(new Map<number, { clientX: number; clientY: number }>());
+  const laserDragRef = useRef<{ pointerId: number; key: string; startX: number; startY: number; moved: boolean; created: boolean } | null>(null);
   const pinchRef = useRef<{
     startDist: number;
     startZoom: number;
@@ -182,6 +185,7 @@ export function SandCanvas({
     tool,
     filterElements,
     emitterElement,
+    terrainElement,
     hopperMode,
     eraseTargets,
     toolSize,
@@ -201,6 +205,7 @@ export function SandCanvas({
     tool,
     filterElements,
     emitterElement,
+    terrainElement,
     hopperMode,
     eraseTargets,
     toolSize,
@@ -254,11 +259,8 @@ export function SandCanvas({
     offscreen.height = engine.height;
     const deltaH = engine.height - prevH;
 
-    const v = viewRef.current;
-    const viewW = engine.width / v.zoom;
-    const viewH = engine.height / v.zoom;
-    v.panX = Math.max(0, Math.min(Math.max(0, engine.width - viewW), v.panX));
-    v.panY = Math.max(0, Math.min(Math.max(0, engine.height - viewH), v.panY + deltaH));
+    // El siguiente fotograma ajusta la cámara a los nuevos límites
+    viewRef.current.panY += deltaH;
 
     const p = pointerRef.current;
     p.active = false;
@@ -401,13 +403,23 @@ export function SandCanvas({
     });
     resizeObserver.observe(displayCanvas);
 
-    const toGridCoords = (clientX: number, clientY: number) => {
+    // Celdas visibles: a zoom 1 el tablero entero cabe en la ventana; al acercar la llena
+    const viewSize = (zoom: number) => {
       const rect = displayCanvas.getBoundingClientRect();
+      const width = Math.max(1, rect.width);
+      const height = Math.max(1, rect.height);
+      const scale = Math.min(width / engine.width, height / engine.height) * zoom;
+      return { rect, viewW: width / scale, viewH: height / scale };
+    };
+    // Si el tablero cabe en ese eje se centra; si no, la cámara no sale de él
+    const clampPan = (pan: number, view: number, size: number) =>
+      view >= size ? (size - view) / 2 : Math.max(0, Math.min(size - view, pan));
+
+    const toGridCoords = (clientX: number, clientY: number) => {
+      const v = viewRef.current;
+      const { rect, viewW, viewH } = viewSize(v.zoom);
       const nx = (clientX - rect.left) / Math.max(1, rect.width);
       const ny = (clientY - rect.top) / Math.max(1, rect.height);
-      const v = viewRef.current;
-      const viewW = engine.width / v.zoom;
-      const viewH = engine.height / v.zoom;
       return {
         gx: v.panX + nx * viewW,
         gy: v.panY + ny * viewH,
@@ -431,14 +443,12 @@ export function SandCanvas({
       anchorGx: number,
       anchorGy: number
     ) => {
-      const rect = displayCanvas.getBoundingClientRect();
+      const clampedZoom = Math.max(1, Math.min(8, nextZoom));
+      const { rect, viewW, viewH } = viewSize(clampedZoom);
       const nx = (clientX - rect.left) / Math.max(1, rect.width);
       const ny = (clientY - rect.top) / Math.max(1, rect.height);
-      const clampedZoom = Math.max(1, Math.min(8, nextZoom));
-      const newViewW = engine.width / clampedZoom;
-      const newViewH = engine.height / clampedZoom;
-      const newPanX = Math.max(0, Math.min(Math.max(0, engine.width - newViewW), anchorGx - nx * newViewW));
-      const newPanY = Math.max(0, Math.min(Math.max(0, engine.height - newViewH), anchorGy - ny * newViewH));
+      const newPanX = clampPan(anchorGx - nx * viewW, viewW, engine.width);
+      const newPanY = clampPan(anchorGy - ny * viewH, viewH, engine.height);
       viewRef.current = { zoom: clampedZoom, panX: newPanX, panY: newPanY };
       syncCursor();
       propsRef.current.onZoomChange(clampedZoom);
@@ -470,12 +480,21 @@ export function SandCanvas({
       p.vy = 0;
     };
 
+    const placeSolid = (x: number, y: number) => {
+      if (propsRef.current.tool === 'terrain') {
+        engine.placeTerrainTile(x, y, filterElementToMat(propsRef.current.terrainElement));
+      } else {
+        engine.placeBlockTile(x, y);
+      }
+    };
+
     const handlePointerDown = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
         touchMapRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
         if (touchMapRef.current.size >= 2) {
           e.preventDefault();
           cancelActiveDraw();
+          laserDragRef.current = null;
           if (panDragRef.current) {
             try {
               displayCanvas.releasePointerCapture(panDragRef.current.pointerId);
@@ -515,6 +534,34 @@ export function SandCanvas({
 
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       e.preventDefault();
+
+      // Láser existente (con su herramienta o sin ninguna): clic lo conmuta, arrastrar lo apunta
+      const currentTool = propsRef.current.tool;
+      if (currentTool === null || currentTool === 'laser') {
+        const { gx, gy } = toGridCoords(e.clientX, e.clientY);
+        let key = engine.laserAt(gx, gy);
+        // Un toque en un lugar sin láser crea uno solo; arrastrar lo apunta
+        let created = false;
+        if (!key && currentTool === 'laser' && gx >= 0 && gx < engine.width && gy >= 0 && gy < engine.height) {
+          engine.placeLaserTile(gx, gy);
+          key = engine.laserAt(gx, gy);
+          created = true;
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          propsRef.current.onStats(engine.getStats());
+        }
+        if (key) {
+          laserDragRef.current = { pointerId: e.pointerId, key, startX: e.clientX, startY: e.clientY, moved: false, created };
+          try {
+            displayCanvas.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+      }
 
       // When no tool is selected, update hover coords and pan zoomed viewport if zoomed
       if (propsRef.current.tool === null) {
@@ -569,7 +616,7 @@ export function SandCanvas({
       if (paintMat !== null) {
         const { left, top } = SandEngine.getSquareOrigin(clampedX, clampedY, TILE_SIZE);
         engine.paintMaterialSquare(paintMat, left, top, TILE_SIZE);
-      } else if (activeTool === 'block') {
+      } else if (activeTool === 'block' || activeTool === 'terrain') {
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         const col = origin.left / TILE_SIZE;
@@ -583,7 +630,7 @@ export function SandCanvas({
           dir: 1,
           dirLocked: false,
         };
-        engine.placeBlockTile(origin.left, origin.top);
+        placeSolid(origin.left, origin.top);
       } else if (activeTool === 'conveyor') {
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
@@ -665,6 +712,16 @@ export function SandCanvas({
         }
       }
 
+      const aim = laserDragRef.current;
+      if (aim && e.pointerId === aim.pointerId) {
+        if (Math.hypot(e.clientX - aim.startX, e.clientY - aim.startY) > 8) aim.moved = true;
+        if (aim.moved) {
+          const { gx, gy } = toGridCoords(e.clientX, e.clientY);
+          engine.aimLaser(aim.key, gx + 0.5, gy + 0.5);
+        }
+        return;
+      }
+
       if (panDragRef.current && e.pointerId === panDragRef.current.pointerId) {
         const pd = panDragRef.current;
         applyZoomAt(viewRef.current.zoom, e.clientX, e.clientY, pd.anchorGx, pd.anchorGy);
@@ -706,7 +763,7 @@ export function SandCanvas({
 
       if (paintMat !== null) {
         engine.paintMaterialLine(paintMat, p.prevGridX, p.prevGridY, clampedX, clampedY, TILE_SIZE);
-      } else if (activeTool === 'block' && p.tileAnchor) {
+      } else if ((activeTool === 'block' || activeTool === 'terrain') && p.tileAnchor) {
         const anchor = p.tileAnchor;
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const targetCol = Math.floor(clampedX / TILE_SIZE);
@@ -714,7 +771,7 @@ export function SandCanvas({
         if (targetCol !== anchor.lastCol || targetRow !== anchor.lastRow) {
           walkGridLine(anchor.lastCol, anchor.lastRow, targetCol, targetRow, (col, row) => {
             if (col === anchor.lastCol && row === anchor.lastRow) return;
-            engine.placeBlockTile(col * TILE_SIZE, row * TILE_SIZE + phaseY);
+            placeSolid(col * TILE_SIZE, row * TILE_SIZE + phaseY);
           });
           anchor.lastCol = targetCol;
           anchor.lastRow = targetRow;
@@ -812,6 +869,13 @@ export function SandCanvas({
         if (touchMapRef.current.size < 2) {
           pinchRef.current = null;
         }
+      }
+
+      const aim = laserDragRef.current;
+      if (e && aim && e.pointerId === aim.pointerId) {
+        laserDragRef.current = null;
+        if (!aim.moved && !aim.created && e.type === 'pointerup') engine.toggleLaser(aim.key);
+        return;
       }
 
       if (e && panDragRef.current && e.pointerId === panDragRef.current.pointerId) {
@@ -928,6 +992,9 @@ export function SandCanvas({
         accumulator = 0;
       }
 
+      const mining = activeTool === 'pickaxe' && p.active && !pinchRef.current && !panDragRef.current;
+      engine.updateTerrain(dt, mining ? p.gridX : null, mining ? p.gridY : null);
+
       const isHoldingHand = activeTool === 'hand' && p.active;
       engine.renderToBuffer(p.gridX, p.gridY, isHoldingHand, size);
       offCtx.putImageData(engine.imageData, 0, 0);
@@ -935,11 +1002,69 @@ export function SandCanvas({
       const cw = displayCanvas.width;
       const ch = displayCanvas.height;
       const v = viewRef.current;
-      const viewW = engine.width / v.zoom;
-      const viewH = engine.height / v.zoom;
+      const { viewW, viewH } = viewSize(v.zoom);
+      v.panX = clampPan(v.panX, viewW, engine.width);
+      v.panY = clampPan(v.panY, viewH, engine.height);
 
       displayCtx.imageSmoothingEnabled = false;
-      displayCtx.drawImage(offscreen, v.panX, v.panY, viewW, viewH, 0, 0, cw, ch);
+      displayCtx.fillStyle = '#141311';
+      displayCtx.fillRect(0, 0, cw, ch);
+      displayCtx.drawImage(
+        offscreen,
+        (-v.panX * cw) / viewW,
+        (-v.panY * ch) / viewH,
+        (engine.width * cw) / viewW,
+        (engine.height * ch) / viewH
+      );
+      // Borde del tablero dentro de la ventana
+      displayCtx.strokeStyle = '#3c362e';
+      displayCtx.lineWidth = 1;
+      displayCtx.strokeRect(
+        (-v.panX * cw) / viewW - 0.5,
+        (-v.panY * ch) / viewH - 0.5,
+        (engine.width * cw) / viewW + 1,
+        (engine.height * ch) / viewH + 1
+      );
+
+      // Círculo de ángulo mientras se apunta un láser (igual al de la gravedad)
+      const aim = laserDragRef.current;
+      const laser = aim?.moved ? engine.getLaserAim(aim.key) : null;
+      if (laser) {
+        const dpr = cw / Math.max(1, displayCanvas.getBoundingClientRect().width);
+        const dx = Math.cos(laser.angle);
+        const dy = Math.sin(laser.angle);
+        displayCtx.save();
+        displayCtx.translate(((laser.x - v.panX) * cw) / viewW, ((laser.y - v.panY) * ch) / viewH);
+        displayCtx.scale(dpr, dpr);
+        const ring = (color: string, width: number) => {
+          displayCtx.strokeStyle = color;
+          displayCtx.lineWidth = width;
+          displayCtx.beginPath();
+          displayCtx.arc(0, 0, 34, 0, Math.PI * 2);
+          displayCtx.stroke();
+        };
+        ring('rgba(18, 17, 16, 0.72)', 6);
+        ring('rgba(229, 169, 76, 0.6)', 1.25);
+        displayCtx.strokeStyle = 'rgba(229, 169, 76, 0.55)';
+        displayCtx.lineWidth = 1;
+        displayCtx.beginPath();
+        for (const [ux, uy] of [[0, -1], [0, 1], [-1, 0], [1, 0]] as const) {
+          displayCtx.moveTo(ux * 34, uy * 34);
+          displayCtx.lineTo(ux * 29, uy * 29);
+        }
+        displayCtx.stroke();
+        displayCtx.strokeStyle = '#e5a94c';
+        displayCtx.lineWidth = 1.5;
+        displayCtx.beginPath();
+        displayCtx.moveTo(dx * 18, dy * 18);
+        displayCtx.lineTo(dx * 34, dy * 34);
+        displayCtx.stroke();
+        displayCtx.fillStyle = '#e5a94c';
+        displayCtx.beginPath();
+        displayCtx.arc(dx * 34, dy * 34, 3.2, 0, Math.PI * 2);
+        displayCtx.fill();
+        displayCtx.restore();
+      }
 
       if (activeTool === 'portal') {
         const sx = cw / viewW;
@@ -972,7 +1097,7 @@ export function SandCanvas({
         let top = 0;
         let drawSize = TILE_SIZE;
 
-        if (activeTool === 'block' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'emitter' || activeTool === 'sink' || activeTool === 'portal') {
+        if (activeTool === 'block' || activeTool === 'terrain' || activeTool === 'pickaxe' || activeTool === 'laser' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'emitter' || activeTool === 'sink' || activeTool === 'portal') {
           const origin = SandEngine.getTileOrigin(p.gridX, p.gridY, engine.height);
           left = origin.left;
           top = origin.top;
@@ -1061,12 +1186,40 @@ export function SandCanvas({
           displayCtx.strokeStyle = 'rgba(244, 152, 255, 0.92)';
           displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
-        } else if (activeTool === 'block') {
+        } else if (activeTool === 'block' || activeTool === 'laser') {
           displayCtx.fillStyle = 'rgba(168, 161, 152, 0.2)';
           displayCtx.fillRect(rx, ry, rw, rh);
           displayCtx.strokeStyle = p.active ? '#f2ece1' : 'rgba(220, 213, 201, 0.88)';
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
+        } else if (activeTool === 'terrain') {
+          displayCtx.fillStyle = FILTER_PREVIEW_COLOR[propsRef.current.terrainElement];
+          displayCtx.fillRect(rx, ry, rw, rh);
+          displayCtx.fillRect(rx, ry, rw, rh);
+          displayCtx.strokeStyle = p.active ? '#f2ece1' : 'rgba(220, 213, 201, 0.88)';
+          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+        } else if (activeTool === 'pickaxe') {
+          // Marco sobre el bloque apuntado y una picota que golpea al mantener pulsado
+          displayCtx.strokeStyle = 'rgba(242, 236, 225, 0.85)';
+          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.3);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+          const u = Math.max(16, strokeScale * 5);
+          displayCtx.save();
+          displayCtx.translate(rx + rw + u * 0.35, ry);
+          if (p.active) displayCtx.rotate(-0.6 * Math.abs(Math.sin(now / 90)));
+          displayCtx.lineCap = 'round';
+          for (const [color, width] of [['#141311', 0.26], ['#f2ece1', 0.12]] as const) {
+            displayCtx.strokeStyle = color;
+            displayCtx.lineWidth = u * width;
+            displayCtx.beginPath();
+            displayCtx.moveTo(u * 0.35, u * 0.45);
+            displayCtx.lineTo(-u * 0.3, -u * 0.2);
+            displayCtx.moveTo(-u * 0.55, u * 0.15);
+            displayCtx.quadraticCurveTo(-u * 0.45, -u * 0.35, u * 0.05, -u * 0.5);
+            displayCtx.stroke();
+          }
+          displayCtx.restore();
         } else if (activeTool === 'conveyor') {
           const activeFilters = propsRef.current.filterElements;
           if (activeFilters.length > 0) {
@@ -1249,7 +1402,7 @@ export function SandCanvas({
     <canvas
       ref={displayCanvasRef}
       aria-label={`Área de simulación pixel art ${gridWidth} por ${gridHeight}`}
-      className="block h-full w-full pixelated touch-none select-none focus-visible:outline-none"
+      className="absolute inset-0 block h-full w-full pixelated touch-none select-none focus-visible:outline-none"
       style={{
         touchAction: 'none',
         cursor: tool === null ? (viewRef.current.zoom > 1.01 ? 'grab' : 'default') : 'none',

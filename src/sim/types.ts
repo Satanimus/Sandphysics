@@ -1,6 +1,9 @@
 export type ToolMode =
   | 'sand'
   | 'block'
+  | 'terrain'
+  | 'pickaxe'
+  | 'laser'
   | 'conveyor'
   | 'hopper'
   | 'emitter'
@@ -43,6 +46,8 @@ export interface SimStats {
   acidCount: number;
   gasCount: number;
   blockCount: number;
+  terrainCount: number;
+  laserCount: number;
   conveyorCount: number;
   hopperCount: number;
   filterCount: number;

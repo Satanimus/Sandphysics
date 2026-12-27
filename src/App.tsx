@@ -9,6 +9,7 @@ import {
   Flame,
   Hand,
   Pause,
+  Pickaxe,
   Play,
   RotateCcw,
   Rows3,
@@ -23,6 +24,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { SandCanvas } from './components/SandCanvas';
+import { TERRAIN_LIFE, SAND, SNOW, MIX, LEAVES, COAL, COMPOST, WATER, OIL, LAVA, ACID, STEAM, GAS } from './sim/sandEngine';
 import {
   DEFAULT_GRID_HEIGHT,
   DEFAULT_GRID_WIDTH,
@@ -59,6 +61,8 @@ const TOOLBAR_MODE_OPTIONS: { id: ToolbarMode; label: string }[] = [
 
 const TOOL_OPTIONS: ToolOption[] = [
   { id: 'block', label: 'Bloque', keyHint: '2', description: 'Barrera sólida fija de 5 × 5 px' },
+  { id: 'laser', label: 'Láser', keyHint: 'L', description: 'Clic: encender. Arrastrar: apuntar. Rompe terreno' },
+  { id: 'terrain', label: 'Terreno', keyHint: 'T', description: 'Bloque de 5 × 5 px que se rompe con la picota' },
   { id: 'hopper', label: 'Tolva', keyHint: '4', description: 'Arrastra para trazar el recorrido; mueve sólidos, líquidos o gases' },
   { id: 'conveyor', label: 'Cinta', keyHint: '3', description: 'Cinta fija 5 × 5 px; arrastra para darle dirección y opcionalmente filtra elementos' },
   { id: 'emitter', label: 'AB', keyHint: 'A', description: 'Agujero blanco: crea sin parar el elemento elegido' },
@@ -78,13 +82,14 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'gas', label: 'Gas', keyHint: 'G', description: 'Sube, se acumula y estalla con fuego o lava' },
   { id: 'hand', label: 'Mano', keyHint: '0', description: 'Recoge y mueve elementos sueltos' },
   { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra bloques, elementos o ambos' },
+  { id: 'pickaxe', label: 'Picota', keyHint: 'Q', description: 'Mantén pulsado sobre un terreno para romperlo' },
 ];
 
-const BLOCK_TOOL_IDS: ToolMode[] = ['block', 'hopper', 'conveyor', 'emitter', 'sink', 'portal'];
+const BLOCK_TOOL_IDS: ToolMode[] = ['block', 'terrain', 'laser', 'hopper', 'conveyor', 'emitter', 'sink', 'portal'];
 const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'compost'];
 const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'acid'];
 const GAS_ELEMENT_IDS: ToolMode[] = ['steam', 'gas'];
-const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser'];
+const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'pickaxe'];
 
 const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'sand', label: 'Arena', color: '#e5b869' },
@@ -100,6 +105,11 @@ const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'steam', label: 'Vapor', color: '#c6d2dc' },
   { id: 'gas', label: 'Gas', color: '#ced660' },
 ];
+
+const filterElementLife: Record<FilterElement, keyof typeof TERRAIN_LIFE> = {
+  sand: SAND, snow: SNOW, mix: MIX, leaves: LEAVES, coal: COAL, compost: COMPOST,
+  water: WATER, oil: OIL, lava: LAVA, acid: ACID, steam: STEAM, gas: GAS,
+};
 
 function getFilterColor(el: FilterElement): string {
   return FILTER_OPTIONS.find((o) => o.id === el)?.color ?? '#e5b869';
@@ -125,10 +135,21 @@ function CloudShape({ className, color = 'currentColor' }: { className?: string;
   );
 }
 
+/** Color del dibujo de cada elemento mientras su botón no está seleccionado */
+const ELEMENT_ICON_COLOR: Partial<Record<NonNullable<ToolMode>, string>> = {
+  sand: 'text-[#f5cc47]',
+  water: 'text-[#4fb0f0] fill-current/35',
+  lava: 'text-[#ff7a2f] fill-current/35',
+  leaves: 'text-[#72c95a] fill-current/35',
+  acid: 'text-[#c4ee3a] fill-current/35',
+  steam: 'text-[#a9d3f0] fill-current/35',
+};
+
 function ToolIcon({
   tool,
   filterElements,
   emitterElement,
+  terrainElement,
   hopperMode,
   hopperDirection,
   eraseTargets,
@@ -137,6 +158,7 @@ function ToolIcon({
   tool: ToolMode;
   filterElements: FilterElement[];
   emitterElement: FilterElement;
+  terrainElement: FilterElement;
   hopperMode: HopperMode;
   hopperDirection: HopperDirection;
   eraseTargets: EraseTarget[];
@@ -145,15 +167,51 @@ function ToolIcon({
   if (tool === 'sand') {
     return (
       <svg viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
-        <rect x="7" y="1" width="2" height="2" />
-        <rect x="4" y="5" width="2" height="2" />
-        <rect x="10" y="4" width="2" height="2" />
-        <rect x="7" y="8" width="2" height="2" />
-        <rect x="2" y="12" width="3" height="3" />
-        <rect x="6" y="11" width="4" height="4" />
-        <rect x="11" y="12" width="3" height="3" />
+        <rect x="7" y="1.6" width="2" height="2" rx="0.4" />
+        <rect x="5.75" y="3.9" width="2" height="2" rx="0.4" />
+        <rect x="8.25" y="3.9" width="2" height="2" rx="0.4" />
+        <rect x="4.5" y="6.2" width="2" height="2" rx="0.4" />
+        <rect x="7" y="6.2" width="2" height="2" rx="0.4" />
+        <rect x="9.5" y="6.2" width="2" height="2" rx="0.4" />
+        <rect x="3.25" y="8.5" width="2" height="2" rx="0.4" />
+        <rect x="5.75" y="8.5" width="2" height="2" rx="0.4" />
+        <rect x="8.25" y="8.5" width="2" height="2" rx="0.4" />
+        <rect x="10.75" y="8.5" width="2" height="2" rx="0.4" />
+        <rect x="2" y="10.8" width="2" height="2" rx="0.4" />
+        <rect x="4.5" y="10.8" width="2" height="2" rx="0.4" />
+        <rect x="7" y="10.8" width="2" height="2" rx="0.4" />
+        <rect x="9.5" y="10.8" width="2" height="2" rx="0.4" />
+        <rect x="12" y="10.8" width="2" height="2" rx="0.4" />
+        <rect x="0.75" y="13.1" width="2" height="2" rx="0.4" />
+        <rect x="3.25" y="13.1" width="2" height="2" rx="0.4" />
+        <rect x="5.75" y="13.1" width="2" height="2" rx="0.4" />
+        <rect x="8.25" y="13.1" width="2" height="2" rx="0.4" />
+        <rect x="10.75" y="13.1" width="2" height="2" rx="0.4" />
+        <rect x="13.25" y="13.1" width="2" height="2" rx="0.4" />
       </svg>
     );
+  }
+  if (tool === 'laser') {
+    return (
+      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
+        <rect x="1" y="4" width="10" height="10" fill="#f2f2f2" />
+        <path d="M9 4h2v10H1v-2h8Z" fill="#b4b4b8" />
+        <path d="M1 4h2v2H1zM9 4h2v2H9zM1 12h2v2H1zM9 12h2v2H9z" fill="#1c1c1c" />
+        <path d="M6 9 15 1" stroke="#ef3030" strokeWidth="2" />
+      </svg>
+    );
+  }
+  if (tool === 'terrain') {
+    return (
+      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
+        <rect x="1" y="1" width="14" height="14" fill={getFilterColor(terrainElement)} />
+        <path d="M1 1h14l-3 3H4v8l-3 3Z" fill="#fff" opacity="0.35" />
+        <path d="M15 15H1l3-3h8V4l3-3Z" fill="#000" opacity="0.4" />
+      </svg>
+    );
+  }
+  if (tool === 'pickaxe') {
+    return <Pickaxe className={className} strokeWidth={1.8} />;
   }
   if (tool === 'conveyor') {
     if (filterElements.length === 0) {
@@ -338,6 +396,10 @@ export default function App() {
   const [showInfoBar, setShowInfoBar] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
   const [showLabels, setShowLabels] = useState(false);
+  // En PC (ratón) la barra empieza en horizontal
+  const [horizontalToolbar, setHorizontalToolbar] = useState(
+    () => window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  );
   const [toolbarMode, setToolbarMode] = useState<ToolbarMode>('all');
   const [toolbarRowIndex, setToolbarRowIndex] = useState(0);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
@@ -348,6 +410,9 @@ export default function App() {
   const [emitterElement, setEmitterElement] = useState<FilterElement>('sand');
   const [emitterMenuOpen, setEmitterMenuOpen] = useState(false);
   const emitterWrapRef = useRef<HTMLDivElement | null>(null);
+  const [terrainElement, setTerrainElement] = useState<FilterElement>('sand');
+  const [terrainMenuOpen, setTerrainMenuOpen] = useState(false);
+  const terrainWrapRef = useRef<HTMLDivElement | null>(null);
   const [hopperMode, setHopperMode] = useState<HopperMode>('solid');
   const [hopperDirection, setHopperDirection] = useState<HopperDirection>('up');
   const [eraseTargets, setEraseTargets] = useState<EraseTarget[]>(['blocks', 'elements']);
@@ -386,6 +451,8 @@ export default function App() {
     acidCount: 0,
     gasCount: 0,
     blockCount: 0,
+    terrainCount: 0,
+    laserCount: 0,
     conveyorCount: 0,
     hopperCount: 0,
     filterCount: 0,
@@ -719,6 +786,7 @@ export default function App() {
   const handleSelectTool = useCallback(
     (id: ToolMode) => {
       setSizeMenuOpen(false);
+      setTerrainMenuOpen(id === 'terrain' && tool !== 'terrain');
       if (id === 'eraser') {
         setTool(tool === 'eraser' ? null : 'eraser');
         setEraserMenuOpen(tool !== 'eraser');
@@ -786,6 +854,11 @@ export default function App() {
     setEmitterMenuOpen(false);
   }, []);
 
+  const handleChooseTerrainElement = useCallback((el: FilterElement) => {
+    setTerrainElement(el);
+    setTerrainMenuOpen(false);
+  }, []);
+
   const handleToggleEraseTarget = useCallback((target: EraseTarget) => {
     // Siempre queda al menos una opción marcada
     setEraseTargets((prev) =>
@@ -823,9 +896,12 @@ export default function App() {
 
   // Close inline toolbar popovers when clicking outside them
   useEffect(() => {
-    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !sizeMenuOpen && !eraserMenuOpen && !toolbarMenuOpen) return;
+    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !sizeMenuOpen && !eraserMenuOpen && !toolbarMenuOpen && !terrainMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
+      if (terrainMenuOpen && terrainWrapRef.current && !terrainWrapRef.current.contains(target)) {
+        setTerrainMenuOpen(false);
+      }
       if (emitterMenuOpen && emitterWrapRef.current && !emitterWrapRef.current.contains(target)) {
         setEmitterMenuOpen(false);
       }
@@ -847,7 +923,7 @@ export default function App() {
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, sizeMenuOpen, eraserMenuOpen, toolbarMenuOpen]);
+  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, sizeMenuOpen, eraserMenuOpen, toolbarMenuOpen, terrainMenuOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -863,7 +939,14 @@ export default function App() {
         setHopperMenuOpen(false);
         setEraserMenuOpen(false);
         setSizeMenuOpen(false);
+        setTerrainMenuOpen(false);
         setTool(null);
+      } else if (e.key === 'l' || e.key === 'L') {
+        setTool('laser');
+      } else if (e.key === 't' || e.key === 'T') {
+        setTool('terrain');
+      } else if (e.key === 'q' || e.key === 'Q') {
+        setTool('pickaxe');
       } else if (e.key === 'r' || e.key === 'R') {
         setResetToken((n) => n + 1);
       } else if (e.key === '1') {
@@ -929,13 +1012,14 @@ export default function App() {
     const isConveyor = item.id === 'conveyor';
     const isHopper = item.id === 'hopper';
     const isEmitter = item.id === 'emitter';
+    const isTerrain = item.id === 'terrain';
     const button = (
       <button
         key={item.id}
         type="button"
         aria-label={item.label}
         aria-pressed={isActive}
-        aria-expanded={isConveyor ? filterMenuOpen : isEmitter ? emitterMenuOpen : isHopper ? hopperMenuOpen : item.id === 'eraser' ? eraserMenuOpen : undefined}
+        aria-expanded={isTerrain ? terrainMenuOpen : isConveyor ? filterMenuOpen : isEmitter ? emitterMenuOpen : isHopper ? hopperMenuOpen : item.id === 'eraser' ? eraserMenuOpen : undefined}
         title={
           isActive
             ? `${item.label} (${item.keyHint}) — clic para deseleccionar`
@@ -956,10 +1040,11 @@ export default function App() {
           tool={item.id}
           filterElements={filterElements}
           emitterElement={emitterElement}
+          terrainElement={terrainElement}
           hopperMode={hopperMode}
           hopperDirection={hopperDirection}
           eraseTargets={eraseTargets}
-          className="w-[18px] h-[18px] shrink-0"
+          className={`w-6 h-6 sm:w-7 sm:h-7 shrink-0 ${isActive ? '' : ELEMENT_ICON_COLOR[item.id] ?? ''}`}
         />
         {showLabels && (
           <span className="text-[10px] leading-none font-medium whitespace-nowrap">
@@ -1044,14 +1129,14 @@ export default function App() {
       );
     }
 
-    if (isConveyor || isEmitter) {
+    if (isConveyor || isEmitter || isTerrain) {
       return (
-        <div key={item.id} ref={isConveyor ? filterWrapRef : emitterWrapRef} className="relative">
+        <div key={item.id} ref={isConveyor ? filterWrapRef : isTerrain ? terrainWrapRef : emitterWrapRef} className="relative">
           {button}
-          {(isConveyor ? filterMenuOpen : emitterMenuOpen) && (
+          {(isConveyor ? filterMenuOpen : isTerrain ? terrainMenuOpen : emitterMenuOpen) && (
             <div
               role={isConveyor ? 'group' : 'radiogroup'}
-              aria-label={isConveyor ? 'Elementos a filtrar' : 'Elemento a crear'}
+              aria-label={isConveyor ? 'Elementos a filtrar' : isTerrain ? 'Elemento del terreno' : 'Elemento a crear'}
               className="absolute top-full left-0 sm:left-1/2 sm:-translate-x-1/2 mt-1.5 z-30 min-w-[144px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
             >
               {isConveyor && (
@@ -1060,14 +1145,22 @@ export default function App() {
                 </div>
               )}
               {FILTER_OPTIONS.map((opt) => {
-                const checked = isConveyor ? filterElements.includes(opt.id) : emitterElement === opt.id;
+                const checked = isConveyor
+                  ? filterElements.includes(opt.id)
+                  : (isTerrain ? terrainElement : emitterElement) === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
                     role={isConveyor ? 'checkbox' : 'radio'}
                     aria-checked={checked}
-                    onClick={() => (isConveyor ? handleChooseFilterElement : handleChooseEmitterElement)(opt.id)}
+                    onClick={() =>
+                      (isConveyor
+                        ? handleChooseFilterElement
+                        : isTerrain
+                          ? handleChooseTerrainElement
+                          : handleChooseEmitterElement)(opt.id)
+                    }
                     className={`min-h-[36px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
                       checked
                         ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
@@ -1082,6 +1175,11 @@ export default function App() {
                       />
                       <span>{opt.label}</span>
                     </span>
+                    {isTerrain && (
+                      <span className="ml-auto text-[10px] text-[#8f877b]">
+                        {TERRAIN_LIFE[filterElementLife[opt.id]]} s
+                      </span>
+                    )}
                     {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
                   </button>
                 );
@@ -1108,6 +1206,8 @@ export default function App() {
     stats.acidCount === 0 &&
     stats.gasCount === 0 &&
     stats.blockCount === 0 &&
+    stats.terrainCount === 0 &&
+    stats.laserCount === 0 &&
     stats.conveyorCount === 0 &&
     stats.hopperCount === 0 &&
     stats.filterCount === 0 &&
@@ -1138,9 +1238,9 @@ export default function App() {
               : 'bg-[#1d1a17] border-[#2d2822] text-[#d5ccbe] hover:border-[#494036] hover:text-[#ffffff]'
           } ${tool !== null && !isHandOrEraser ? 'opacity-75' : ''}`}
         >
-          <span className="relative flex items-center justify-center w-[18px] h-[18px] shrink-0">
-            <Square className="w-[18px] h-[18px]" strokeWidth={1.6} aria-hidden="true" />
-            <span className="absolute text-[8px] font-mono font-semibold leading-none tabular-nums">
+          <span className="relative flex items-center justify-center w-6 h-6 sm:w-7 sm:h-7 shrink-0">
+            <Square className="w-full h-full" strokeWidth={1.6} aria-hidden="true" />
+            <span className="absolute text-[11px] font-mono font-semibold leading-none tabular-nums">
               {toolSize}
             </span>
           </span>
@@ -1261,16 +1361,9 @@ export default function App() {
         ? '1-2'
         : '3-4';
 
-  const toolbarVerticalReserve =
-    toolbarMode === '1'
-      ? showLabels ? 68 : 50
-      : toolbarMode === '2'
-        ? showLabels ? 124 : 90
-        : showLabels ? 242 : 174;
-  const stageVerticalReserve = 95 + toolbarVerticalReserve + (showInfoBar ? 40 : 0);
 
   return (
-    <div className="min-h-dvh flex flex-col bg-[#121110] text-[#f2ece1]">
+    <div className="h-dvh min-h-[480px] flex flex-col bg-[#121110] text-[#f2ece1]">
       {/* Header with title + gear switch (Pause, Reset, X/Y size, background) + gravity + counters */}
       <header className="w-full max-w-[980px] mx-auto px-4 sm:px-6 pt-4 pb-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
         <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
@@ -1508,43 +1601,41 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3 ml-auto shrink-0">
-          <div className="hidden sm:flex items-center gap-2 sm:gap-2.5 text-xs font-mono tabular-nums text-[#a89e8f] whitespace-nowrap shrink-0">
-            <span className="hidden sm:inline">
-              Arena <strong className="text-[#dfd7c9] font-medium">{stats.sandCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden md:inline text-[#453e36]">·</span>
-            <span className="hidden md:inline">
-              Agua <strong className="text-[#69b6f0] font-medium">{stats.waterCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden md:inline text-[#453e36]">·</span>
-            <span className="hidden md:inline">
-              Nieve <strong className="text-[#e6edf4] font-medium">{stats.snowCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden lg:inline text-[#453e36]">·</span>
-            <span className="hidden lg:inline">
-              Lava <strong className="text-[#f07a3d] font-medium">{stats.lavaCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden xl:inline text-[#453e36]">·</span>
-            <span className="hidden xl:inline">
-              Vapor <strong className="text-[#c6d2dc] font-medium">{stats.steamCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden sm:inline text-[#453e36]">·</span>
-            <span className="hidden sm:inline">
-              Bloques <strong className="text-[#c8c0b4] font-medium">{stats.blockCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden lg:inline text-[#453e36]">·</span>
-            <span className="hidden lg:inline">
-              Cintas <strong className="text-[#f0716b] font-medium">{stats.conveyorCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden lg:inline text-[#453e36]">·</span>
-            <span className="hidden lg:inline">
-              Tolvas <strong className="text-[#b5bcc6] font-medium">{stats.hopperCount.toLocaleString('es-ES')}</strong>
-            </span>
-            <span aria-hidden="true" className="hidden xl:inline text-[#453e36]">·</span>
-            <span className="hidden xl:inline">
-              Filtros <strong className="text-[#c0c6d0] font-medium">{stats.filterCount.toLocaleString('es-ES')}</strong>
-            </span>
+        <div className="flex items-center justify-end gap-3 ml-auto flex-1 min-w-0">
+          <div className="hidden sm:flex flex-wrap justify-end items-center gap-x-3 gap-y-1 min-w-0 text-xs font-mono tabular-nums text-[#a89e8f] whitespace-nowrap">
+            {(
+              [
+                ['Arena', stats.sandCount, '#dfd7c9'],
+                ['Agua', stats.waterCount, '#69b6f0'],
+                ['Nieve', stats.snowCount, '#e6edf4'],
+                ['Lava', stats.lavaCount, '#f07a3d'],
+                ['Vapor', stats.steamCount, '#c6d2dc'],
+                ['Oil', stats.oilCount, '#b48ade'],
+                ['Mix', stats.mixCount, '#e872f0'],
+                ['Hojas', stats.leavesCount, '#8fd67a'],
+                ['Carbón', stats.coalCount, '#a5a5aa'],
+                ['Compost', stats.compostCount, '#6fae60'],
+                ['Ácido', stats.acidCount, '#c4ee3a'],
+                ['Gas', stats.gasCount, '#9fd62a'],
+                ['Bloques', stats.blockCount, '#c8c0b4'],
+                ['Terreno', stats.terrainCount, '#c49c52'],
+                ['Láser', stats.laserCount, '#ef6a6a'],
+                ['Cintas', stats.conveyorCount, '#e58b8b'],
+                ['Tolvas', stats.hopperCount, '#b5bcc6'],
+                ['Filtros', stats.filterCount, '#c0c6d0'],
+                ['AB/AN', stats.holeCount, '#f2f2f0'],
+                ['Portales', stats.portalCount, '#6ba4f8'],
+              ] as const
+            )
+              .filter(([, count]) => count > 0)
+              .map(([label, count, color]) => (
+                <span key={label}>
+                  {label}{' '}
+                  <strong className="font-medium" style={{ color }}>
+                    {count.toLocaleString('es-ES')}
+                  </strong>
+                </span>
+              ))}
           </div>
 
           {/* Toolbar display mode popup (right-aligned next to tilt/counters) */}
@@ -1605,6 +1696,15 @@ export default function App() {
                   />
                   <span>Mostrar nombres</span>
                 </label>
+                <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                  <input
+                    type="checkbox"
+                    checked={horizontalToolbar}
+                    onChange={(e) => setHorizontalToolbar(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                  />
+                  <span>Horizontal</span>
+                </label>
               </div>
             )}
           </div>
@@ -1612,12 +1712,12 @@ export default function App() {
       </header>
 
       {/* Main workspace: 4-row toolbar + centered X/Y canvas */}
-      <main className="flex-1 w-full max-w-[980px] mx-auto flex flex-col items-center px-3 sm:px-6 pb-6 gap-2.5">
+      <main className="flex-1 min-h-0 w-full flex flex-col items-center px-3 pb-3 gap-2.5">
         {/* Toolbar always anchored to the left so row switcher stays fixed */}
         <div
           role="toolbar"
           aria-label="Barra de herramientas"
-          className="relative z-20 self-start flex items-stretch justify-start gap-1.5 bg-[#181614] border border-[#2f2a24] p-1.5 max-w-full"
+          className="relative z-20 self-start shrink-0 flex items-stretch justify-start gap-1.5 bg-[#181614] border border-[#2f2a24] p-1.5 max-w-full"
         >
           {toolbarMode !== 'all' && (
             <button
@@ -1643,19 +1743,20 @@ export default function App() {
             </button>
           )}
 
-          <div className="flex flex-col items-start gap-1.5">
+          <div
+            className={
+              horizontalToolbar
+                ? 'flex flex-row flex-wrap items-start gap-x-4 gap-y-1.5 min-w-0'
+                : 'flex flex-col items-start gap-1.5'
+            }
+          >
             {visibleToolbarRows}
           </div>
         </div>
 
         {/* Centered stage canvas */}
         <div
-          className="relative bg-[#181614] border border-[#322d27] p-1.5 sm:p-2 shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
-          style={{
-            aspectRatio: `${gridWidth} / ${gridHeight}`,
-            width: `min(calc(max(min(100dvh - ${stageVerticalReserve}px, 720px), 220px) * ${gridWidth} / ${gridHeight}), calc(100vw - 24px), 720px)`,
-            maxWidth: '100%',
-          }}
+          className="relative flex-1 min-h-0 w-full bg-[#181614] border border-[#322d27] p-1.5 sm:p-2 shadow-[0_18px_50px_rgba(0,0,0,0.55)]"
         >
           <div className="w-full h-full border border-[#26221d] bg-[#141311] overflow-hidden relative">
             <SandCanvas
@@ -1664,6 +1765,7 @@ export default function App() {
               background={background}
               tool={tool}
               emitterElement={emitterElement}
+              terrainElement={terrainElement}
               filterElements={filterElements}
               hopperMode={hopperMode}
               toolSize={toolSize}

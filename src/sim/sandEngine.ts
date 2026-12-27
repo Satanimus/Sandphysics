@@ -112,6 +112,84 @@ export function isLooseMat(m: number): m is PaintableMat {
   );
 }
 
+/** Segundos de picota que aguanta cada terreno */
+export const TERRAIN_LIFE: Record<PaintableMat, number> = {
+  [STEAM]: 3,
+  [GAS]: 3,
+  [SNOW]: 3,
+  [LEAVES]: 3,
+  [WATER]: 4,
+  [OIL]: 4,
+  [MIX]: 4,
+  [SAND]: 5,
+  [COMPOST]: 5,
+  [ACID]: 6,
+  [COAL]: 7,
+  [LAVA]: 8,
+};
+
+const TERRAIN_RGB: Record<PaintableMat, readonly [number, number, number]> = {
+  [SAND]: [196, 156, 82],
+  [SNOW]: [188, 200, 212],
+  [MIX]: [180, 84, 190],
+  [LEAVES]: [76, 140, 58],
+  [COAL]: [66, 66, 74],
+  [COMPOST]: [58, 98, 44],
+  [WATER]: [52, 122, 188],
+  [OIL]: [108, 66, 156],
+  [LAVA]: [196, 80, 30],
+  [ACID]: [140, 180, 36],
+  [STEAM]: [142, 160, 176],
+  [GAS]: [160, 166, 72],
+};
+
+/** Espera sin picar antes de recuperar vida, y ritmo de recuperación (vida/s) */
+const TERRAIN_HEAL_DELAY = 3;
+const TERRAIN_HEAL_RATE = 1;
+
+interface TerrainTile {
+  tx: number;
+  ty: number;
+  mat: PaintableMat;
+  hp: number;
+  mining: boolean;
+  idle: number;
+}
+
+interface LaserTile {
+  tx: number;
+  ty: number;
+  angle: number;
+  on: boolean;
+  emit: number;
+  /** Terreno que alcanzó su luz y tiempo que sigue contando entre pulsos */
+  hitKey: string;
+  hitTime: number;
+}
+
+interface LaserDot {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  source: string;
+}
+
+/** Píxeles que sale el cañón, rapidez de la luz y largo de cada pulso y hueco */
+const LASER_CANNON = 3;
+const LASER_SPEED = 120;
+const LASER_PULSE = 3;
+
+/** Esquirla puramente visual */
+interface Debris {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  rgb: readonly [number, number, number];
+}
+
 export interface FilterTile {
   tx: number;
   ty: number;
@@ -312,6 +390,11 @@ export class SandEngine {
 
   private held: HeldGrain[] = [];
   private blockTiles = new Set<string>();
+  private terrain = new Map<string, TerrainTile>();
+  private debris: Debris[] = [];
+  private terrainClock = 0;
+  private lasers = new Map<string, LaserTile>();
+  private laserDots: LaserDot[] = [];
   private conveyors = new Map<string, ConveyorTile>();
   private hoppers = new Map<string, HopperTile>();
   private hopperMask: Uint8Array;
@@ -561,6 +644,22 @@ export class SandEngine {
     this.held = [];
 
     this.blockTiles = newBlockTiles;
+    const newTerrain = new Map<string, TerrainTile>();
+    for (const tile of this.terrain.values()) {
+      const tx = tile.tx + offsetX;
+      const ty = tile.ty + offsetY;
+      if (newBlockTiles.has(`${tx},${ty}`)) newTerrain.set(`${tx},${ty}`, { ...tile, tx, ty });
+    }
+    this.terrain = newTerrain;
+    const newLasers = new Map<string, LaserTile>();
+    for (const tile of this.lasers.values()) {
+      const tx = tile.tx + offsetX;
+      const ty = tile.ty + offsetY;
+      if (newBlockTiles.has(`${tx},${ty}`)) newLasers.set(`${tx},${ty}`, { ...tile, tx, ty, hitTime: 0 });
+    }
+    this.lasers = newLasers;
+    this.laserDots = [];
+    this.debris = [];
     this.conveyors = newConveyors;
     this.hoppers = newHoppers;
     this.hopperMask = new Uint8Array(newSize);
@@ -645,6 +744,10 @@ export class SandEngine {
     this.updated.fill(0);
     this.held = [];
     this.blockTiles.clear();
+    this.terrain.clear();
+    this.lasers.clear();
+    this.laserDots = [];
+    this.debris = [];
     this.conveyors.clear();
     this.hoppers.clear();
     this.hopperMask.fill(0);
@@ -751,7 +854,9 @@ export class SandEngine {
       acidCount: this.acidCount,
       gasCount: this.gasCount,
       mixCount: this.mixCount,
-      blockCount: this.blockTiles.size,
+      blockCount: this.blockTiles.size - this.terrain.size - this.lasers.size,
+      laserCount: this.lasers.size,
+      terrainCount: this.terrain.size,
       conveyorCount: this.conveyors.size,
       hopperCount: this.hoppers.size,
       filterCount: this.filters.size,
@@ -788,7 +893,19 @@ export class SandEngine {
     if (m === GAS) return { x, y, label: 'Gas', color: '#ced660' };
     if (m === FIRE) return { x, y, label: 'Fuego', color: '#ff9a38' };
     if (m === SPARK) return { x, y, label: 'Chispa', color: '#ffd278' };
-    if (m === BLOCK) return { x, y, label: 'Bloque', color: '#c8c0b4' };
+    if (m === BLOCK) {
+      const laser = this.lasers.get(tileKey);
+      if (laser) return { x, y, label: laser.on ? 'Láser encendido' : 'Láser apagado', color: '#ef4444' };
+      const terrain = this.terrain.get(tileKey);
+      if (!terrain) return { x, y, label: 'Bloque', color: '#c8c0b4' };
+      const [r, g, b] = TERRAIN_RGB[terrain.mat];
+      return {
+        x,
+        y,
+        label: `Terreno · vida ${Math.ceil(terrain.hp)}/${TERRAIN_LIFE[terrain.mat]}`,
+        color: `rgb(${r}, ${g}, ${b})`,
+      };
+    }
     if (m === CONVEYOR) {
       return this.filters.has(tileKey)
         ? { x, y, label: 'Filtro', color: '#9298a2' }
@@ -1060,6 +1177,8 @@ export class SandEngine {
       this.rebuildFilterMask();
     }
     this.blockTiles.add(key);
+    this.terrain.delete(key);
+    this.lasers.delete(key);
 
     let changed = 0;
     for (let ly = 0; ly < TILE_SIZE; ly++) {
@@ -1095,6 +1214,294 @@ export class SandEngine {
     return changed;
   }
 
+  /** Bloque de terreno: mismo relieve que la piedra, teñido según su elemento */
+  placeTerrainTile(rawX: number, rawY: number, mat: PaintableMat): void {
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
+    if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return;
+    const key = `${left},${top}`;
+    // Arrastrar sobre el mismo terreno no le devuelve la vida
+    if (this.terrain.get(key)?.mat === mat) return;
+    this.placeBlockTile(left, top);
+    const [r, g, b] = TERRAIN_RGB[mat];
+    for (let ly = 0; ly < TILE_SIZE; ly++) {
+      for (let lx = 0; lx < TILE_SIZE; lx++) {
+        const gx = left + lx;
+        const gy = top + ly;
+        if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) continue;
+        const i = this.idx(gx, gy);
+        const bevel = ly === 0 || lx === 0 ? 34 : ly === TILE_SIZE - 1 || lx === TILE_SIZE - 1 ? -34 : 0;
+        const shade = bevel + (hash2D(gx, gy, this.seed + 19) - 0.5) * 18;
+        this.colR[i] = clampByte(r + shade);
+        this.colG[i] = clampByte(g + shade);
+        this.colB[i] = clampByte(b + shade);
+      }
+    }
+    this.terrain.set(key, { tx: left, ty: top, mat, hp: TERRAIN_LIFE[mat], mining: false, idle: 0 });
+  }
+
+  placeLaserTile(rawX: number, rawY: number): void {
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
+    if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return;
+    const key = `${left},${top}`;
+    if (this.lasers.has(key)) return;
+    this.placeBlockTile(left, top);
+    for (let ly = 0; ly < TILE_SIZE; ly++) {
+      for (let lx = 0; lx < TILE_SIZE; lx++) {
+        const gx = left + lx;
+        const gy = top + ly;
+        if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) continue;
+        const i = this.idx(gx, gy);
+        const corner = (lx === 0 || lx === TILE_SIZE - 1) && (ly === 0 || ly === TILE_SIZE - 1);
+        const shadow = lx === TILE_SIZE - 1 || ly === TILE_SIZE - 1;
+        const v = corner || (lx === 2 && ly === 2) ? 28 : shadow ? 178 : 242;
+        this.colR[i] = v;
+        this.colG[i] = v;
+        this.colB[i] = v;
+      }
+    }
+    this.lasers.set(key, { tx: left, ty: top, angle: -Math.PI / 2, on: false, emit: 0, hitKey: '', hitTime: 0 });
+  }
+
+  /** Clave del láser que ocupa la celda, o null */
+  laserAt(x: number, y: number): string | null {
+    const { left, top } = SandEngine.getTileOrigin(x, y, this.height);
+    const key = `${left},${top}`;
+    return this.lasers.has(key) ? key : null;
+  }
+
+  /** El cañón necesita libre el bloque vecino hacia el que apunta */
+  private isLaserBlocked(tile: LaserTile): boolean {
+    const step = Math.round(tile.angle / (Math.PI / 4)) * (Math.PI / 4);
+    const left = tile.tx + Math.round(Math.cos(step)) * TILE_SIZE;
+    const top = tile.ty + Math.round(Math.sin(step)) * TILE_SIZE;
+    const key = `${left},${top}`;
+    if (this.blockTiles.has(key) || this.conveyors.has(key) || this.hoppers.has(key)) return true;
+    return this.filters.has(key) || this.holes.has(key) || Boolean(this.findPortal(key));
+  }
+
+  toggleLaser(key: string): void {
+    const tile = this.lasers.get(key);
+    if (tile && (tile.on || !this.isLaserBlocked(tile))) tile.on = !tile.on;
+  }
+
+  aimLaser(key: string, x: number, y: number): void {
+    const tile = this.lasers.get(key);
+    if (tile) tile.angle = Math.atan2(y - (tile.ty + TILE_SIZE / 2), x - (tile.tx + TILE_SIZE / 2));
+  }
+
+  /** Centro y ángulo de un láser, para su indicador */
+  getLaserAim(key: string): { x: number; y: number; angle: number } | null {
+    const tile = this.lasers.get(key);
+    return tile ? { x: tile.tx + TILE_SIZE / 2, y: tile.ty + TILE_SIZE / 2, angle: tile.angle } : null;
+  }
+
+  /** Centro, dirección y distancia al borde del bloque */
+  private laserGeometry(tile: LaserTile) {
+    const dx = Math.cos(tile.angle);
+    const dy = Math.sin(tile.angle);
+    const edge = TILE_SIZE / 2 / Math.max(Math.abs(dx), Math.abs(dy));
+    return { cx: tile.tx + TILE_SIZE / 2, cy: tile.ty + TILE_SIZE / 2, dx, dy, edge };
+  }
+
+  private updateLasers(dt: number): void {
+    for (const [key, tile] of this.lasers) {
+      tile.hitTime -= dt;
+      if (!tile.on || this.isLaserBlocked(tile)) {
+        tile.hitTime = 0;
+        continue;
+      }
+      const { cx, cy, dx, dy, edge } = this.laserGeometry(tile);
+      const tip = edge + LASER_CANNON;
+      // Pulsos constantes: LASER_PULSE puntos seguidos y el mismo hueco
+      const before = tile.emit;
+      tile.emit += dt * LASER_SPEED;
+      for (let n = Math.floor(before) + 1; n <= Math.floor(tile.emit); n++) {
+        if (n % (LASER_PULSE * 2) >= LASER_PULSE) continue;
+        const dot = { x: cx + dx * tip, y: cy + dy * tip, dx, dy, source: key };
+        // Separa los puntos emitidos en el mismo paso
+        if (this.moveLaserDot(dot, tile.emit - n)) this.laserDots.push(dot);
+      }
+      if (Math.random() < dt * 30) this.spawnSpark(cx + dx * tip, cy + dy * tip);
+    }
+    this.laserDots = this.laserDots.filter((dot) => this.moveLaserDot(dot, dt * LASER_SPEED));
+  }
+
+  /** Avanza en línea recta; devuelve false al estallar o salir del tablero */
+  private moveLaserDot(dot: LaserDot, distance: number): boolean {
+    const steps = Math.max(1, Math.ceil(distance * 2));
+    for (let n = 0; n <= steps; n++) {
+      const x = dot.x + (dot.dx * distance * n) / steps;
+      const y = dot.y + (dot.dy * distance * n) / steps;
+      const gx = Math.floor(x);
+      const gy = Math.floor(y);
+      const inside = gx >= 0 && gx < this.width && gy >= 0 && gy < this.height;
+      const i = inside ? this.idx(gx, gy) : 0;
+      if (inside && this.mat[i] === EMPTY && this.hopperMask[i] === 0 && this.filterMask[i] === 0) continue;
+      if (inside) {
+        const { left, top } = SandEngine.getTileOrigin(gx, gy, this.height);
+        const key = `${left},${top}`;
+        const laser = this.lasers.get(dot.source);
+        if (laser && this.terrain.has(key)) {
+          laser.hitKey = key;
+          laser.hitTime = 0.15;
+        }
+        if (Math.random() < 0.35) this.spawnSpark(x - dot.dx * 0.5, y - dot.dy * 0.5);
+      }
+      return false;
+    }
+    dot.x += dot.dx * distance;
+    dot.y += dot.dy * distance;
+    return true;
+  }
+
+  private spawnSpark(x: number, y: number): void {
+    this.debris.push({
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 36,
+      vy: (Math.random() - 0.7) * 30,
+      life: 0.1 + Math.random() * 0.2,
+      rgb: [255, 90, 70],
+    });
+  }
+
+  private renderLasers(): void {
+    const data = this.pixels;
+    const set = (x: number, y: number, r: number, g: number, b: number) => {
+      const gx = Math.floor(x);
+      const gy = Math.floor(y);
+      if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) return;
+      const p = (gy * this.width + gx) * 4;
+      data[p] = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+    };
+    for (const dot of this.laserDots) set(dot.x, dot.y, 255, 48, 48);
+    for (const tile of this.lasers.values()) {
+      const { cx, cy, dx, dy, edge } = this.laserGeometry(tile);
+      if (tile.on && !this.isLaserBlocked(tile)) {
+        for (let d = edge + 0.5; d < edge + LASER_CANNON; d += 0.5) set(cx + dx * d, cy + dy * d, 150, 152, 158);
+      }
+      // Línea roja desde el centro que marca la dirección
+      for (let d = 0; d <= edge - 0.5; d += 0.5) set(cx + dx * d, cy + dy * d, 228, 36, 36);
+    }
+  }
+
+  /** Avanza picado, recuperación y esquirlas. (mineX, mineY) es la celda bajo la picota activa */
+  updateTerrain(dt: number, mineX: number | null, mineY: number | null): void {
+    this.terrainClock += dt;
+    this.updateLasers(dt);
+    let target: string | null = null;
+    if (mineX !== null && mineY !== null) {
+      const { left, top } = SandEngine.getTileOrigin(mineX, mineY, this.height);
+      target = `${left},${top}`;
+    }
+
+    for (const [key, tile] of this.terrain) {
+      const max = TERRAIN_LIFE[tile.mat];
+      // El daño de la picota y de cada láser se suma
+      let power = key === target ? 1 : 0;
+      for (const laser of this.lasers.values()) {
+        if (laser.hitTime > 0 && laser.hitKey === key) power += 1;
+      }
+      tile.mining = power > 0;
+      if (tile.mining) {
+        tile.idle = 0;
+        tile.hp -= dt * power;
+        const damage = 1 - Math.max(0, tile.hp) / max;
+        // Cuanta menos vida, más esquirlas
+        if (Math.random() < dt * (6 + 60 * damage * damage)) this.spawnDebris(tile, 1);
+        if (tile.hp <= 0) this.breakTerrain(key, tile);
+      } else if (tile.hp < max) {
+        tile.idle += dt;
+        if (tile.idle >= TERRAIN_HEAL_DELAY) tile.hp = Math.min(max, tile.hp + TERRAIN_HEAL_RATE * dt);
+      }
+    }
+
+    this.debris = this.debris.filter((d) => {
+      d.life -= dt;
+      d.vy += 60 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      return d.life > 0;
+    });
+  }
+
+  private spawnDebris(tile: TerrainTile, count: number): void {
+    for (let n = 0; n < count; n++) {
+      this.debris.push({
+        x: tile.tx + Math.random() * TILE_SIZE,
+        y: tile.ty + Math.random() * TILE_SIZE,
+        vx: (Math.random() - 0.5) * 30,
+        vy: -8 - Math.random() * 18,
+        life: 0.25 + Math.random() * 0.35,
+        rgb: TERRAIN_RGB[tile.mat],
+      });
+    }
+  }
+
+  /** El bloque desaparece y deja una partícula de su elemento por cada píxel */
+  private breakTerrain(key: string, tile: TerrainTile): void {
+    this.terrain.delete(key);
+    this.blockTiles.delete(key);
+    for (let ly = 0; ly < TILE_SIZE; ly++) {
+      for (let lx = 0; lx < TILE_SIZE; lx++) {
+        const gx = tile.tx + lx;
+        const gy = tile.ty + ly;
+        if (gx >= 0 && gx < this.width && gy >= 0 && gy < this.height) this.mat[this.idx(gx, gy)] = EMPTY;
+      }
+    }
+    this.paintMaterialSquare(tile.mat, tile.tx, tile.ty, TILE_SIZE);
+    this.spawnDebris(tile, 18);
+  }
+
+  /** Grietas y temblor al picar, pulso del centro a la orilla al recuperar, y esquirlas */
+  private renderTerrainEffects(): void {
+    const data = this.pixels;
+    const clock = this.terrainClock;
+    const tint = (x: number, y: number, add: number) => {
+      if (x < 0 || x >= this.width || y < 0 || y >= this.height) return;
+      const p = (y * this.width + x) * 4;
+      data[p] = clampByte(data[p] + add);
+      data[p + 1] = clampByte(data[p + 1] + add);
+      data[p + 2] = clampByte(data[p + 2] + add);
+    };
+
+    for (const tile of this.terrain.values()) {
+      const max = TERRAIN_LIFE[tile.mat];
+      if (tile.hp >= max) continue;
+      const damage = 1 - tile.hp / max;
+      const healing = !tile.mining && tile.idle >= TERRAIN_HEAL_DELAY;
+      const ring = ((clock * 0.9) % 1) * 3.6 - 0.4;
+      const flash = tile.mining && Math.floor(clock * (6 + 14 * damage)) % 2 === 0;
+      for (let ly = 0; ly < TILE_SIZE; ly++) {
+        for (let lx = 0; lx < TILE_SIZE; lx++) {
+          const x = tile.tx + lx;
+          const y = tile.ty + ly;
+          // Grietas estables que se multiplican con el daño
+          if (hash2D(x, y, this.seed + 91) < damage * 0.7) tint(x, y, -70);
+          if (flash) tint(x, y, 28);
+          if (healing) {
+            const dist = Math.max(Math.abs(lx - 2), Math.abs(ly - 2));
+            const glow = 1 - Math.abs(dist - ring);
+            if (glow > 0) tint(x, y, 110 * glow);
+          }
+        }
+      }
+    }
+
+    for (const d of this.debris) {
+      const x = Math.floor(d.x);
+      const y = Math.floor(d.y);
+      if (x < 0 || x >= this.width || y < 0 || y >= this.height) continue;
+      const p = (y * this.width + x) * 4;
+      const [r, g, b] = d.rgb;
+      data[p] = clampByte(r + 45);
+      data[p + 1] = clampByte(g + 45);
+      data[p + 2] = clampByte(b + 45);
+    }
+  }
+
   /**
    * Places a fixed 5x5 horizontal conveyor belt block aligned to the universal 5x5 grid.
    * Replaces any loose material or solid block underneath.
@@ -1105,6 +1512,8 @@ export class SandEngine {
 
     const key = `${left},${top}`;
     this.blockTiles.delete(key);
+    this.terrain.delete(key);
+    this.lasers.delete(key);
     if (this.hoppers.delete(key)) {
       this.rebuildHopperMask();
     }
@@ -1408,6 +1817,8 @@ export class SandEngine {
     const key = `${left},${top}`;
     const existing = this.hoppers.get(key);
     this.blockTiles.delete(key);
+    this.terrain.delete(key);
+    this.lasers.delete(key);
     this.conveyors.delete(key);
     if (this.filters.delete(key)) {
       this.rebuildFilterMask();
@@ -1453,6 +1864,8 @@ export class SandEngine {
     const key = `${left},${top}`;
     const existing = this.filters.get(key);
     this.blockTiles.delete(key);
+    this.terrain.delete(key);
+    this.lasers.delete(key);
     this.conveyors.delete(key);
     if (this.hoppers.delete(key)) {
       this.rebuildHopperMask();
@@ -1676,6 +2089,8 @@ export class SandEngine {
       this.rebuildFilterMask();
     }
     this.blockTiles.delete(key);
+    this.terrain.delete(key);
+    this.lasers.delete(key);
     this.conveyors.delete(key);
 
     let removed = hadHopper || hadFilter || hadHole || hadPortal ? 1 : 0;
@@ -3115,7 +3530,7 @@ export class SandEngine {
     if (cy + 1 < H) {
       const downIdx = (cy + 1) * W + cx;
       const dm = this.mat[downIdx];
-      if ((dm === OIL || dm === MIX || dm === LEAVES) && this.canSwapMove(ci, downIdx)) {
+      if ((dm === OIL || dm === MIX || dm === LEAVES) && this.canSwapMove(ci, downIdx) && this.canWaterDisplace(ci, downIdx)) {
         if (Math.random() < (dm === MIX || dm === LEAVES ? 0.55 : 0.65)) {
           this.swapCells(ci, downIdx);
         }
@@ -3143,7 +3558,8 @@ export class SandEngine {
         d1x < W &&
         (this.canEnterEmpty(WATER, nextRow + d1x) ||
           ((this.mat[nextRow + d1x] === OIL || this.mat[nextRow + d1x] === MIX || this.mat[nextRow + d1x] === LEAVES) &&
-            this.canSwapMove(ci, nextRow + d1x)))
+            this.canSwapMove(ci, nextRow + d1x) &&
+            this.canWaterDisplace(ci, nextRow + d1x)))
       ) {
         this.remX[ci] = 0;
         this.swapCells(ci, nextRow + d1x);
@@ -3154,7 +3570,8 @@ export class SandEngine {
         d2x < W &&
         (this.canEnterEmpty(WATER, nextRow + d2x) ||
           ((this.mat[nextRow + d2x] === OIL || this.mat[nextRow + d2x] === MIX || this.mat[nextRow + d2x] === LEAVES) &&
-            this.canSwapMove(ci, nextRow + d2x)))
+            this.canSwapMove(ci, nextRow + d2x) &&
+            this.canWaterDisplace(ci, nextRow + d2x)))
       ) {
         this.waterDir[ci] = -pref;
         this.remX[ci] = 0;
@@ -3857,6 +4274,61 @@ export class SandEngine {
    * MIX solid: drifts down slower than snow with graceful iridescent sway,
    * floats on top of WATER (rising if submerged), and explodes into colorful SPARK bursts on LAVA.
    */
+  /**
+   * El agua solo se mete bajo un Mix a flote: una vez por paso y sin más agua encima de ella.
+   * El Mix sumergido no lo mueve el agua; sube por su cuenta (`riseMix`).
+   */
+  private canWaterDisplace(water: number, target: number): boolean {
+    if (this.mat[target] !== MIX) return true;
+    if (this.updated[target] === this.tickStamp) return false;
+    const [dx, dy] = this.gridDown();
+    const x = (water % this.width) - dx;
+    const y = ((water / this.width) | 0) - dy;
+    return x < 0 || x >= this.width || y < 0 || y >= this.height || this.mat[y * this.width + x] !== WATER;
+  }
+
+  /** Mix sumergido: sube como cae la nieve en el aire, con un vaivén errático */
+  private riseMix(x: number, y: number, i: number): boolean {
+    const [dx, dy] = this.gridDown();
+    const at = (cx: number, cy: number) =>
+      cx < 0 || cx >= this.width || cy < 0 || cy >= this.height ? -1 : cy * this.width + cx;
+    const free = (from: number, to: number) => to >= 0 && this.mat[to] === WATER && this.canSwapMove(from, to);
+    if (!free(i, at(x - dx, y - dy))) return false;
+
+    // Bajo el agua `vy` guarda la rapidez de subida y `vx` la deriva lateral
+    this.vy[i] = Math.min(0.62, Math.max(0, this.vy[i]) + 0.025);
+    this.vx[i] = this.vx[i] * 0.9 + (Math.random() - 0.5) * 0.16;
+    const accX = this.remX[i] + this.vx[i];
+    const accY = this.remY[i] + this.vy[i];
+    const side = Math.trunc(accX);
+    const up = Math.trunc(accY);
+    this.remX[i] = accX - side;
+    this.remY[i] = accY - up;
+
+    let cx = x;
+    let cy = y;
+    let ci = i;
+    if (side !== 0) {
+      const sx = x - dy * Math.sign(side);
+      const sy = y + dx * Math.sign(side);
+      const to = at(sx, sy);
+      if (free(ci, to)) {
+        this.swapCells(ci, to);
+        cx = sx;
+        cy = sy;
+        ci = to;
+      }
+    }
+    if (up > 0) {
+      const to = at(cx - dx, cy - dy);
+      if (free(ci, to)) this.swapCells(ci, to);
+    }
+    // Aunque no avance este paso, el agua no vuelve a moverlo
+    this.updated[i] = this.tickStamp;
+    this.updated[ci] = this.tickStamp;
+    return true;
+  }
+
   private stepMix(x: number, y: number, i: number): void {
     const W = this.width;
     const H = this.height;
@@ -3967,18 +4439,7 @@ export class SandEngine {
       return;
     }
 
-    // Buoyancy: if submerged under WATER, gently float upward so MIX rests on the water surface
-    if (cy > 0) {
-      const upIdx = (cy - 1) * W + cx;
-      if (this.mat[upIdx] === WATER && this.canSwapMove(ci, upIdx)) {
-        if (((this.tickCount + x * 3 + y) & 3) !== 0) {
-          this.vy[ci] = 0;
-          this.remY[ci] = 0;
-          this.swapCells(ci, upIdx);
-          return;
-        }
-      }
-    }
+    if (this.riseMix(cx, cy, ci)) return;
 
     const belowIdx = cy + 1 < H ? (cy + 1) * W + cx : -1;
     const belowMat = belowIdx !== -1 ? this.mat[belowIdx] : BLOCK;
@@ -4076,21 +4537,7 @@ export class SandEngine {
       return;
     }
 
-    // Buoyancy opposite gravity when submerged in WATER
-    const [upDx, upDy] = this.gravUpDirs[0];
-    const ux = x + upDx;
-    const uy = y + upDy;
-    if (ux >= 0 && ux < W && uy >= 0 && uy < H) {
-      const uIdx = uy * W + ux;
-      if (this.mat[uIdx] === WATER && this.canSwapMove(i, uIdx) && ((this.tickCount + x * 3 + y) & 3) !== 0) {
-        this.vx[i] = 0;
-        this.vy[i] = 0;
-        this.remX[i] = 0;
-        this.remY[i] = 0;
-        this.swapCells(i, uIdx);
-        return;
-      }
-    }
+    if (this.riseMix(x, y, i)) return;
 
     const dirs = this.pickDownhillNeighbors(this.gravDownDirs, ((this.tickCount + x + y) & 1) === 0 ? -1 : 1);
     const [pDx, pDy] = dirs[0];
@@ -4969,7 +5416,7 @@ export class SandEngine {
     if (mat === WATER && pNx >= 0 && pNx < W && pNy >= 0 && pNy < H) {
       const pIdx = pNy * W + pNx;
       const pm = this.mat[pIdx];
-      if ((pm === OIL || pm === MIX || pm === LEAVES) && this.canSwapMove(ci, pIdx)) {
+      if ((pm === OIL || pm === MIX || pm === LEAVES) && this.canSwapMove(ci, pIdx) && (mat !== WATER || this.canWaterDisplace(ci, pIdx))) {
         if (Math.random() < (pm === MIX || pm === LEAVES ? 0.55 : 0.65)) {
           this.swapCells(ci, pIdx);
         }
@@ -4985,7 +5432,7 @@ export class SandEngine {
       if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
       const ni = ny * W + nx;
       const waterUnderFloat =
-        mat === WATER && (this.mat[ni] === OIL || this.mat[ni] === MIX || this.mat[ni] === LEAVES) && this.canSwapMove(ci, ni);
+        mat === WATER && (this.mat[ni] === OIL || this.mat[ni] === MIX || this.mat[ni] === LEAVES) && this.canSwapMove(ci, ni) && this.canWaterDisplace(ci, ni);
       if (this.canEnterEmpty(mat, ni) || waterUnderFloat) {
         if (slideRate >= 0.99 || waterUnderFloat) {
           this.remX[ci] = 0;
@@ -6585,5 +7032,7 @@ export class SandEngine {
         data[p + 3] = 255;
       }
     }
+    this.renderTerrainEffects();
+    this.renderLasers();
   }
 }
