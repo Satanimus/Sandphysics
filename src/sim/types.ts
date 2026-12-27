@@ -3,7 +3,6 @@ export type ToolMode =
   | 'block'
   | 'conveyor'
   | 'hopper'
-  | 'filter'
   | 'emitter'
   | 'sink'
   | 'portal'
@@ -15,15 +14,16 @@ export type ToolMode =
   | 'mix'
   | 'leaves'
   | 'coal'
+  | 'compost'
   | 'acid'
   | 'gas'
   | 'hand'
   | 'eraser';
 
-export type FilterElement = 'sand' | 'water' | 'snow' | 'lava' | 'steam' | 'oil' | 'mix' | 'leaves' | 'coal' | 'acid' | 'gas';
+export type FilterElement = 'sand' | 'water' | 'snow' | 'lava' | 'steam' | 'oil' | 'mix' | 'leaves' | 'coal' | 'compost' | 'acid' | 'gas';
 
-/** Qué mueve la tolva: sólidos o líquidos (bomba) */
-export type HopperMode = 'solid' | 'liquid';
+/** Qué mueve la tolva: sólidos, líquidos (bomba) o gases */
+export type HopperMode = 'solid' | 'liquid' | 'gas';
 
 export type EraseTarget = 'blocks' | 'elements';
 
@@ -39,6 +39,7 @@ export interface SimStats {
   mixCount: number;
   leavesCount: number;
   coalCount: number;
+  compostCount: number;
   acidCount: number;
   gasCount: number;
   blockCount: number;
@@ -48,6 +49,13 @@ export interface SimStats {
   holeCount: number;
   portalCount: number;
   heldCount: number;
+}
+
+export interface HoverInfo {
+  x: number;
+  y: number;
+  label: string;
+  color: string;
 }
 
 export interface SizePreset {

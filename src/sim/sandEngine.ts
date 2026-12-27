@@ -1,4 +1,4 @@
-import { TILE_SIZE, type HopperDirection, type HopperMode, type SimStats } from './types';
+import { TILE_SIZE, type HoverInfo, type HopperDirection, type HopperMode, type SimStats } from './types';
 
 export const GRID_SIZE = 160;
 export const EMPTY = 0;
@@ -17,6 +17,7 @@ export const LEAVES = 12;
 export const COAL = 13;
 export const ACID = 14;
 export const GAS = 15;
+export const COMPOST = 16;
 
 export interface ConveyorTile {
   tx: number;
@@ -34,13 +35,16 @@ export interface HopperTile {
   mode: HopperMode;
 }
 
-// hopperMask: 1/2 = conducto de sólidos/líquidos, 3/4 = borde de sólidos/líquidos
-const hopperModeOf = (v: number): HopperMode => (v & 1 ? 'solid' : 'liquid');
+// hopperMask: 1/2/3 = conducto de sólidos/líquidos/gases, 4/5/6 = borde
+const hopperModeOf = (v: number): HopperMode =>
+  v === 1 || v === 4 ? 'solid' : v === 2 || v === 5 ? 'liquid' : 'gas';
 
 const isHopperCargo = (m: number, mode: HopperMode): boolean =>
   mode === 'solid'
-    ? m === SAND || m === SNOW || m === LEAVES || m === COAL || m === MIX
-    : m === WATER || m === LAVA || m === OIL || m === ACID;
+    ? m === SAND || m === SNOW || m === LEAVES || m === COAL || m === COMPOST || m === MIX
+    : mode === 'liquid'
+      ? m === WATER || m === LAVA || m === OIL || m === ACID
+      : m === STEAM || m === GAS;
 
 const HOPPER_DIR_CODE: Record<HopperDirection, number> = {
   up: 0,
@@ -53,6 +57,9 @@ const HOPPER_VEC_X = [0, 0, -1, 1] as const;
 const HOPPER_VEC_Y = [-1, 1, 0, 0] as const;
 const HOPPER_PERP_X = [1, 1, 0, 0] as const;
 const HOPPER_PERP_Y = [0, 0, 1, 1] as const;
+const HOPPER_PRESSURE_REACH = 10;
+const PRESSURE_BFS_SIDE = HOPPER_PRESSURE_REACH * 2 + 1;
+const PRESSURE_BFS_CELLS = PRESSURE_BFS_SIDE * PRESSURE_BFS_SIDE;
 
 // 16 outer perimeter pixels of a 5x5 belt or filter block (clockwise)
 const BELT_BORDER: ReadonlyArray<readonly [number, number]> = [
@@ -84,11 +91,25 @@ export type PaintableMat =
   | typeof MIX
   | typeof LEAVES
   | typeof COAL
+  | typeof COMPOST
   | typeof ACID
   | typeof GAS;
 
 export function isLooseMat(m: number): m is PaintableMat {
-  return m === SAND || m === WATER || m === SNOW || m === LAVA || m === STEAM || m === OIL || m === MIX || m === LEAVES || m === COAL || m === ACID || m === GAS;
+  return (
+    m === SAND ||
+    m === WATER ||
+    m === SNOW ||
+    m === LAVA ||
+    m === STEAM ||
+    m === OIL ||
+    m === MIX ||
+    m === LEAVES ||
+    m === COAL ||
+    m === COMPOST ||
+    m === ACID ||
+    m === GAS
+  );
 }
 
 export interface FilterTile {
@@ -109,6 +130,7 @@ const FILTER_SIEVE_COLOR: Record<PaintableMat, readonly [number, number, number]
   [MIX]: [232, 114, 240],
   [LEAVES]: [92, 170, 70],
   [COAL]: [92, 92, 96],
+  [COMPOST]: [34, 78, 30],
   [ACID]: [176, 222, 44],
   [GAS]: [206, 214, 96],
 };
@@ -196,6 +218,14 @@ const COAL_PALETTE: PaletteStop[] = [
   { r: 94, g: 94, b: 98 },
 ];
 
+const COMPOST_PALETTE: PaletteStop[] = [
+  { r: 24, g: 58, b: 22 },
+  { r: 32, g: 70, b: 28 },
+  { r: 18, g: 44, b: 17 },
+  { r: 38, g: 78, b: 32 },
+  { r: 28, g: 64, b: 24 },
+];
+
 const GAS_BURST_PALETTE: PaletteStop[] = [
   { r: 232, g: 52, b: 34 },
   { r: 255, g: 96, b: 40 },
@@ -257,9 +287,9 @@ export class SandEngine {
   private lastBlastTick = 0;
   private sinkMask = new Uint8Array(0);
   private holes = new Map<string, HoleTile>();
-  private bgR = 20;
-  private bgG = 19;
-  private bgB = 17;
+  private bgR = 0;
+  private bgG = 50;
+  private bgB = 60;
   width: number;
   height: number;
   size: number;
@@ -288,8 +318,15 @@ export class SandEngine {
   /** Celda interior a la que pasa lo que cae en cada píxel de borde */
   private hopperInward = new Int32Array(0);
   private hopperDriving = false;
+  private pressureVisited = new Int32Array(PRESSURE_BFS_CELLS);
+  private pressureStamp = 0;
+  private pressureQueue = new Int32Array(PRESSURE_BFS_CELLS);
+  private pressureParent = new Int16Array(PRESSURE_BFS_CELLS);
+  private pressureDist = new Uint8Array(PRESSURE_BFS_CELLS);
+  private pressurePath = new Int32Array(HOPPER_PRESSURE_REACH + 2);
+  private pressureRev = new Int32Array(HOPPER_PRESSURE_REACH + 2);
   private filters = new Map<string, FilterTile>();
-  private filterMask: Uint16Array;
+  private filterMask: Uint32Array;
   private sandCount = 0;
   private waterCount = 0;
   private snowCount = 0;
@@ -298,6 +335,7 @@ export class SandEngine {
   private oilCount = 0;
   private leavesCount = 0;
   private coalCount = 0;
+  private compostCount = 0;
   private acidCount = 0;
   private gasCount = 0;
   private mixCount = 0;
@@ -345,7 +383,7 @@ export class SandEngine {
     this.fireLife = new Uint8Array(this.size);
     this.updated = new Uint8Array(this.size);
     this.hopperMask = new Uint8Array(this.size);
-    this.filterMask = new Uint16Array(this.size);
+    this.filterMask = new Uint32Array(this.size);
 
     this.imageData = new ImageData(this.width, this.height);
     this.pixels = this.imageData.data;
@@ -353,7 +391,7 @@ export class SandEngine {
   }
 
   /**
-   * Resizes the simulation stage, preserving existing elements anchored to the bottom-center.
+   * Resizes the simulation stage, preserving existing elements anchored to the bottom-left corner.
    */
   resize(newWidth: number, newHeight: number): void {
     const nw = Math.max(20, Math.round(newWidth));
@@ -386,8 +424,8 @@ export class SandEngine {
     const newFireLife = new Uint8Array(newSize);
     const newUpdated = new Uint8Array(newSize);
 
-    const offsetX = Math.floor(Math.floor((nw - oldW) / 2) / TILE_SIZE) * TILE_SIZE;
-    const offsetY = Math.floor((nh - oldH) / TILE_SIZE) * TILE_SIZE;
+    const offsetX = 0;
+    const offsetY = nh - oldH;
 
     let sand = 0;
     let water = 0;
@@ -398,6 +436,7 @@ export class SandEngine {
     let mix = 0;
     let leaves = 0;
     let coal = 0;
+    let compost = 0;
     let acid = 0;
     let gas = 0;
     let fire = 0;
@@ -435,6 +474,7 @@ export class SandEngine {
         else if (m === MIX) mix += 1;
         else if (m === LEAVES) leaves += 1;
         else if (m === COAL) coal += 1;
+        else if (m === COMPOST) compost += 1;
         else if (m === ACID) acid += 1;
         else if (m === GAS) gas += 1;
         else if (m === FIRE) fire += 1;
@@ -526,8 +566,10 @@ export class SandEngine {
     this.hopperMask = new Uint8Array(newSize);
     this.rebuildHopperMask();
     this.filters = newFilters;
-    this.filterMask = new Uint16Array(newSize);
+    this.filterMask = new Uint32Array(newSize);
     this.rebuildFilterMask();
+    this.rebuildPortalMask();
+    this.rebuildSinkMask();
     this.sandCount = sand;
     this.waterCount = water;
     this.snowCount = snow;
@@ -537,9 +579,11 @@ export class SandEngine {
     this.mixCount = mix;
     this.leavesCount = leaves;
     this.coalCount = coal;
+    this.compostCount = compost;
     this.acidCount = acid;
     this.gasCount = gas;
     this.fireCount = fire;
+    this.sparkCount = spark;
 
     this.imageData = new ImageData(nw, nh);
     this.pixels = this.imageData.data;
@@ -564,10 +608,11 @@ export class SandEngine {
     };
   }
 
-  static getTileOrigin(cx: number, cy: number): { left: number; top: number } {
+  static getTileOrigin(cx: number, cy: number, stageHeight = 0): { left: number; top: number } {
+    const phaseY = ((stageHeight % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
     return {
       left: Math.floor(cx / TILE_SIZE) * TILE_SIZE,
-      top: Math.floor(cy / TILE_SIZE) * TILE_SIZE,
+      top: Math.floor((cy - phaseY) / TILE_SIZE) * TILE_SIZE + phaseY,
     };
   }
 
@@ -581,6 +626,7 @@ export class SandEngine {
     else if (m === MIX) this.mixCount += delta;
     else if (m === LEAVES) this.leavesCount += delta;
     else if (m === COAL) this.coalCount += delta;
+    else if (m === COMPOST) this.compostCount += delta;
     else if (m === ACID) this.acidCount += delta;
     else if (m === GAS) this.gasCount += delta;
     else if (m === FIRE) this.fireCount += delta;
@@ -618,6 +664,7 @@ export class SandEngine {
     this.oilCount = 0;
     this.leavesCount = 0;
     this.coalCount = 0;
+    this.compostCount = 0;
     this.acidCount = 0;
     this.gasCount = 0;
     this.mixCount = 0;
@@ -700,6 +747,7 @@ export class SandEngine {
       oilCount: this.oilCount,
       leavesCount: this.leavesCount,
       coalCount: this.coalCount,
+      compostCount: this.compostCount,
       acidCount: this.acidCount,
       gasCount: this.gasCount,
       mixCount: this.mixCount,
@@ -711,6 +759,56 @@ export class SandEngine {
       portalCount: this.portals.reduce((n, p) => n + (p.a ? 1 : 0) + (p.b ? 1 : 0), 0),
       heldCount: this.held.length,
     };
+  }
+
+  inspectCell(rawX: number, rawY: number): HoverInfo | null {
+    const x = Math.floor(rawX);
+    const y = Math.floor(rawY);
+    if (x < 0 || x >= this.width || y < 0 || y >= this.height) return null;
+    const i = y * this.width + x;
+    const m = this.mat[i];
+    const origin = SandEngine.getTileOrigin(x, y, this.height);
+    const tileKey = `${origin.left},${origin.top}`;
+
+    if (m === SAND) return { x, y, label: 'Arena', color: '#e5b869' };
+    if (m === WATER) return { x, y, label: 'Agua', color: '#4098e0' };
+    if (m === SNOW) return { x, y, label: 'Nieve', color: '#e8eef4' };
+    if (m === LAVA) return { x, y, label: 'Lava', color: '#f06622' };
+    if (m === STEAM) return { x, y, label: 'Vapor', color: '#c6d2dc' };
+    if (m === OIL) return { x, y, label: 'Oil', color: '#9c5fd6' };
+    if (m === MIX) return { x, y, label: 'Mix', color: '#e872f0' };
+    if (m === LEAVES) {
+      return this.fireLife[i] > 0
+        ? { x, y, label: 'Hojas (ardiendo)', color: '#f08a24' }
+        : { x, y, label: 'Hojas', color: '#5caa46' };
+    }
+    if (m === COAL) return { x, y, label: 'Carbón', color: '#7a7a82' };
+    if (m === COMPOST) return { x, y, label: 'Compost', color: '#3a7531' };
+    if (m === ACID) return { x, y, label: 'Ácido', color: '#b0de2c' };
+    if (m === GAS) return { x, y, label: 'Gas', color: '#ced660' };
+    if (m === FIRE) return { x, y, label: 'Fuego', color: '#ff9a38' };
+    if (m === SPARK) return { x, y, label: 'Chispa', color: '#ffd278' };
+    if (m === BLOCK) return { x, y, label: 'Bloque', color: '#c8c0b4' };
+    if (m === CONVEYOR) {
+      return this.filters.has(tileKey)
+        ? { x, y, label: 'Filtro', color: '#9298a2' }
+        : { x, y, label: 'Cinta', color: '#f0716b' };
+    }
+
+    if (this.filters.has(tileKey)) return { x, y, label: 'Filtro', color: '#9298a2' };
+    const hopper = this.hoppers.get(tileKey);
+    if (hopper) {
+      const hColor = hopper.mode === 'liquid' ? '#4da3ff' : hopper.mode === 'gas' ? '#9fd62a' : '#b5bcc6';
+      return { x, y, label: 'Tolva', color: hColor };
+    }
+    const hole = this.holes.get(tileKey);
+    if (hole) {
+      return hole.mat === null
+        ? { x, y, label: 'AN', color: '#f2f2f0' }
+        : { x, y, label: 'AB', color: '#f2f2f0' };
+    }
+    if (this.findPortal(tileKey)) return { x, y, label: 'Portal', color: '#60a5fa' };
+    return { x, y, label: 'Vacío', color: '#5e554a' };
   }
 
   getHandCapacity(size: number): number {
@@ -767,8 +865,8 @@ export class SandEngine {
       return { r: clampByte(r + delta), g: clampByte(g + delta), b: clampByte(b + delta * 0.5) };
     }
 
-    if (material === LEAVES || material === COAL) {
-      const palette = material === LEAVES ? LEAVES_PALETTE : COAL_PALETTE;
+    if (material === LEAVES || material === COAL || material === COMPOST) {
+      const palette = material === LEAVES ? LEAVES_PALETTE : material === COAL ? COAL_PALETTE : COMPOST_PALETTE;
       const base = palette[Math.floor(noise * palette.length) % palette.length];
       const delta = (hash2D(x + 11, y + 5, this.seed + this.paintCounter) - 0.5) * 14;
       return { r: clampByte(base.r + delta), g: clampByte(base.g + delta), b: clampByte(base.b + delta) };
@@ -895,7 +993,7 @@ export class SandEngine {
         this.colB[i] = c.b;
 
         this.fireLife[i] = 0;
-        if (material === SAND || material === COAL) {
+        if (material === SAND || material === COAL || material === COMPOST) {
           this.vx[i] = (Math.random() - 0.5) * 0.12;
           this.vy[i] = 0.2 + Math.random() * 0.25;
         } else if (material === WATER) {
@@ -948,7 +1046,7 @@ export class SandEngine {
    * Replaces any loose material or conveyor tile underneath.
    */
   placeBlockTile(rawX: number, rawY: number): number {
-    const { left, top } = SandEngine.getTileOrigin(rawX, rawY);
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return 0;
 
     const key = `${left},${top}`;
@@ -1002,7 +1100,7 @@ export class SandEngine {
    * Replaces any loose material or solid block underneath.
    */
   placeConveyorTile(rawX: number, rawY: number, dir: -1 | 1): number {
-    const { left, top } = SandEngine.getTileOrigin(rawX, rawY);
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return 0;
 
     const key = `${left},${top}`;
@@ -1058,7 +1156,7 @@ export class SandEngine {
   /**
    * Rebuilds hopperMask encoding:
    *   0 = outside any hopper
-   *   1/2 = conducto de sólidos/líquidos, 3/4 = borde
+   *   1/2/3 = conducto de sólidos/líquidos/gases, 4/5/6 = borde
    */
   private rebuildHopperMask(): void {
     this.hopperMask.fill(0);
@@ -1073,7 +1171,7 @@ export class SandEngine {
         const other = this.hoppers.get(`${hopper.tx + HOPPER_VEC_X[code] * TILE_SIZE},${hopper.ty + HOPPER_VEC_Y[code] * TILE_SIZE}`);
         if (other && this.nextHopper(other) === hopper) open.add(code);
       }
-      const base = hopper.mode === 'solid' ? 1 : 2;
+      const base = hopper.mode === 'solid' ? 1 : hopper.mode === 'liquid' ? 2 : 3;
 
       for (let ly = 0; ly < TILE_SIZE; ly++) {
         const gy = hopper.ty + ly;
@@ -1086,7 +1184,7 @@ export class SandEngine {
           const edgeY = ly === 0 || ly === last;
           const side = ly === 0 ? 0 : ly === last ? 1 : lx === 0 ? 2 : 3;
           const tube = (!edgeX && !edgeY) || (edgeX !== edgeY && open.has(side));
-          this.hopperMask[idx] = tube ? base : base + 2;
+          this.hopperMask[idx] = tube ? base : base + 3;
           if (!tube) {
             const ix = Math.max(0, Math.min(W - 1, hopper.tx + Math.max(1, Math.min(last - 1, lx))));
             const iy = Math.max(0, Math.min(H - 1, hopper.ty + Math.max(1, Math.min(last - 1, ly))));
@@ -1097,14 +1195,32 @@ export class SandEngine {
     }
   }
 
-  /** El material de una tolva no sale, y solo entra por un borde si hay sitio dentro */
+  private isHopperInwardOpen(inwardIdx: number, mode: HopperMode): boolean {
+    const m = this.mat[inwardIdx];
+    if (m === EMPTY) return true;
+    if (mode === 'solid') {
+      return m === WATER || m === OIL || m === LAVA || m === ACID || m === STEAM || m === GAS;
+    }
+    if (mode === 'liquid') {
+      return m === STEAM || m === GAS;
+    }
+    return false;
+  }
+
+  /** El material de una tolva no sale, y solo entra por un borde si hay sitio o fluido desplazable dentro */
   private hopperBlocks(from: number, to: number): boolean {
     const m = this.mat[from];
     if (m === EMPTY) return false;
     const v = this.hopperMask[from];
     const w = this.hopperMask[to];
-    if (v !== 0 && isHopperCargo(m, hopperModeOf(v)) && w !== v && !(v >= 3 && w === v - 2)) return true;
-    return w >= 3 && v !== w && v !== w - 2 && isHopperCargo(m, hopperModeOf(w)) && this.mat[this.hopperInward[to]] !== EMPTY;
+    if (v !== 0 && isHopperCargo(m, hopperModeOf(v)) && w !== v && !(v >= 4 && w === v - 3)) return true;
+    return (
+      w >= 4 &&
+      v !== w &&
+      v !== w - 3 &&
+      isHopperCargo(m, hopperModeOf(w)) &&
+      !this.isHopperInwardOpen(this.hopperInward[to], hopperModeOf(w))
+    );
   }
 
   private moveParticle(from: number, to: number): void {
@@ -1127,14 +1243,19 @@ export class SandEngine {
     this.fireLife[from] = 0;
   }
 
-  /** Lo que cae en un borde pasa al interior para que nunca quede oculto */
+  /** Lo que cae en un borde pasa al interior (desplazando líquido si la tolva es de sólidos) */
   private stepHopperWalls(): void {
     if (this.hoppers.size === 0) return;
     for (let i = 0; i < this.size; i++) {
       const v = this.hopperMask[i];
-      if (v < 3 || !isHopperCargo(this.mat[i], hopperModeOf(v))) continue;
+      if (v < 4 || !isHopperCargo(this.mat[i], hopperModeOf(v))) continue;
       const to = this.hopperInward[i];
-      if (this.mat[to] === EMPTY) this.moveParticle(i, to);
+      if (this.mat[to] === EMPTY) {
+        this.moveParticle(i, to);
+      } else if (this.isHopperInwardOpen(to, hopperModeOf(v)) && this.canSwapMove(i, to)) {
+        this.swapCells(i, to);
+        this.updated[to] = this.tickStamp;
+      }
     }
   }
 
@@ -1162,7 +1283,13 @@ export class SandEngine {
   private canEnterEmpty(moverMat: number, dstIdx: number): boolean {
     if (this.mat[dstIdx] !== EMPTY || this.isPortalFull(dstIdx)) return false;
     const wall = this.hopperMask[dstIdx];
-    if (wall >= 3 && isHopperCargo(moverMat, hopperModeOf(wall)) && this.mat[this.hopperInward[dstIdx]] !== EMPTY) return false;
+    if (
+      wall >= 4 &&
+      isHopperCargo(moverMat, hopperModeOf(wall)) &&
+      !this.isHopperInwardOpen(this.hopperInward[dstIdx], hopperModeOf(wall))
+    ) {
+      return false;
+    }
     const fm = this.filterMask[dstIdx];
     return fm === 0 || (fm & (1 << moverMat)) !== 0;
   }
@@ -1209,14 +1336,42 @@ export class SandEngine {
   }
 
   private canHopperMove(src: number, dst: number): boolean {
-    if (isHopperCargo(this.mat[src], 'solid')) return this.canPassFor(src, dst);
+    const srcMat = this.mat[src];
+    if (isHopperCargo(srcMat, 'solid')) {
+      const m = this.mat[dst];
+      if (
+        m === EMPTY ||
+        m === WATER ||
+        m === OIL ||
+        m === GAS ||
+        m === LAVA ||
+        m === ACID ||
+        m === STEAM
+      ) {
+        return this.canSwapMove(src, dst);
+      }
+      return false;
+    }
+    if (isHopperCargo(srcMat, 'gas')) {
+      const target = this.mat[dst];
+      return (target === EMPTY || target === WATER || target === OIL) && this.canSwapMove(src, dst);
+    }
     const target = this.mat[dst];
     return (target === EMPTY || target === STEAM || target === GAS) && this.canSwapMove(src, dst);
   }
 
   private canPassFor(srcIdx: number, dstIdx: number): boolean {
     const m = this.mat[dstIdx];
-    if (m !== EMPTY && m !== WATER && m !== OIL && m !== GAS) return false;
+    const inSolidHopper = this.hopperMask[dstIdx] !== 0 && hopperModeOf(this.hopperMask[dstIdx]) === 'solid';
+    if (
+      m !== EMPTY &&
+      m !== WATER &&
+      m !== OIL &&
+      m !== GAS &&
+      !(inSolidHopper && (m === LAVA || m === ACID || m === STEAM))
+    ) {
+      return false;
+    }
     return this.canSwapMove(srcIdx, dstIdx);
   }
 
@@ -1227,7 +1382,18 @@ export class SandEngine {
    */
   private canSteamPass(srcIdx: number, dstIdx: number): boolean {
     const m = this.mat[dstIdx];
-    if (m !== EMPTY && m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== MIX && m !== WATER && m !== OIL) return false;
+    if (
+      m !== EMPTY &&
+      m !== SAND &&
+      m !== SNOW &&
+      m !== LEAVES &&
+      m !== COAL &&
+      m !== COMPOST &&
+      m !== MIX &&
+      m !== WATER &&
+      m !== OIL
+    )
+      return false;
     return this.canSwapMove(srcIdx, dstIdx);
   }
 
@@ -1236,7 +1402,7 @@ export class SandEngine {
    * Replaces solid blocks, conveyors, or filters underneath while preserving loose elements inside.
    */
   placeHopperTile(rawX: number, rawY: number, dir: HopperDirection = 'up', mode: HopperMode = 'solid'): number {
-    const { left, top } = SandEngine.getTileOrigin(rawX, rawY);
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return 0;
 
     const key = `${left},${top}`;
@@ -1278,7 +1444,10 @@ export class SandEngine {
    * solids on top like a normal conveyor belt while water levels calmly on top.
    */
   placeFilterTile(rawX: number, rawY: number, dir: -1 | 1, filterMats: PaintableMat[]): number {
-    const { left, top } = SandEngine.getTileOrigin(rawX, rawY);
+    if (filterMats.length === 0) {
+      return this.placeConveyorTile(rawX, rawY, dir);
+    }
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return 0;
 
     const key = `${left},${top}`;
@@ -1320,7 +1489,7 @@ export class SandEngine {
 
   /** Coloca un AB; sustituye otros bloques pero conserva los elementos sueltos */
   placeHoleTile(rawX: number, rawY: number, mat: PaintableMat | null): void {
-    const { left, top } = SandEngine.getTileOrigin(rawX, rawY);
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return;
 
     const key = `${left},${top}`;
@@ -1364,7 +1533,7 @@ export class SandEngine {
 
   /** Completa la pareja incompleta más antigua o crea una nueva empezando por la entrada */
   placePortalTile(rawX: number, rawY: number): void {
-    const { left, top } = SandEngine.getTileOrigin(rawX, rawY);
+    const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return;
 
     const key = `${left},${top}`;
@@ -1478,7 +1647,7 @@ export class SandEngine {
       const x = hole.tx + 2;
       const y = hole.ty + 2;
       // Mix cae tan lento que sin este impulso no despejaría el centro a tiempo
-      if (this.paintMaterialSquare(hole.mat, x, y, 1) && hole.mat === MIX) {
+      if (this.paintMaterialSquare(hole.mat, x, y, 1) && hole.mat === MIX && x >= 0 && x < this.width && y >= 0 && y < this.height) {
         this.remY[this.idx(x, y)] = 0.9;
       }
     }
@@ -1549,7 +1718,7 @@ export class SandEngine {
         const m = this.mat[i];
         if (this.eraseTargets.blocks) {
           // Tocar cualquier píxel de un bloque 5x5 lo borra entero
-          const tile = SandEngine.getTileOrigin(x, y);
+          const tile = SandEngine.getTileOrigin(x, y, this.height);
           const key = `${tile.left},${tile.top}`;
           if (
             m === BLOCK ||
@@ -2060,9 +2229,65 @@ export class SandEngine {
             break;
           }
         } else {
-          this.vy[ci] = 0;
-          this.remY[ci] = 0;
-          break;
+          const upMat = this.mat[upIdx];
+          let slipped = false;
+          if (upMat !== BLOCK && upMat !== CONVEYOR) {
+            const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
+            const diagRow = targetY * W;
+            for (let s = 0; s < 2; s++) {
+              const dx = cx + (s === 0 ? pref : -pref);
+              if (dx < 0 || dx >= W) continue;
+              const dIdx = diagRow + dx;
+              if (this.canPassFor(ci, dIdx)) {
+                const hitWater = this.mat[dIdx] === WATER;
+                this.swapCells(ci, dIdx);
+                cx = dx;
+                cy = targetY;
+                ci = dIdx;
+                if (hitWater) {
+                  this.vy[ci] *= 0.45;
+                  this.remY[ci] = 0;
+                }
+                slipped = true;
+                break;
+              }
+            }
+          }
+          if (!slipped && this.vy[ci] < -0.55 && upMat !== BLOCK && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[upIdx] === 0 && targetY > 0) {
+            const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
+            const pushY = targetY - 1;
+            const pushXs = [cx + pref, cx - pref, cx];
+            for (let p = 0; p < 3; p++) {
+              const px = pushXs[p];
+              if (px < 0 || px >= W) continue;
+              if (px !== cx && (this.mat[targetY * W + px] === BLOCK || this.mat[targetY * W + px] === CONVEYOR)) continue;
+              const pushIdx = pushY * W + px;
+              if (this.hopperMask[pushIdx] === 0 && this.mat[pushIdx] === EMPTY && this.canEnterEmpty(upMat, pushIdx)) {
+                this.swapCells(upIdx, pushIdx);
+                this.vx[pushIdx] = px !== cx ? (px - cx) * (0.65 + Math.random() * 0.55) : (Math.random() - 0.5) * 0.9;
+                this.vy[pushIdx] = -0.55 - Math.random() * 0.35;
+                this.remX[pushIdx] = 0;
+                this.remY[pushIdx] = 0;
+                this.updated[pushIdx] = this.tickStamp;
+
+                this.swapCells(ci, upIdx);
+                cy = targetY;
+                ci = upIdx;
+                this.vy[ci] *= 0.85;
+                slipped = true;
+                break;
+              }
+            }
+          }
+          if (!slipped) {
+            if (this.vy[upIdx] < 0) {
+              this.remY[ci] = 0;
+            } else {
+              this.vy[ci] = 0;
+              this.remY[ci] = 0;
+            }
+            break;
+          }
         }
       }
     } else {
@@ -2125,6 +2350,7 @@ export class SandEngine {
    */
   private stepSnow(x: number, y: number, i: number): void {
     const self = this.mat[i] as PaintableMat;
+    if (self === LEAVES && this.soakLeavesToCompost(x, y, i)) return;
     const W = this.width;
     const H = this.height;
     let cx = x;
@@ -2133,7 +2359,7 @@ export class SandEngine {
 
     // Handle upward launch arc (e.g. expelled from the top of a hopper) even when snow/solids are below
     if (this.vy[ci] < 0) {
-      const ny = this.vy[ci] + 0.025;
+      const ny = this.vy[ci] + 0.06;
       const nx = this.vx[ci] * 0.985;
       this.vy[ci] = ny;
       this.vx[ci] = Math.abs(nx) < 0.03 ? 0 : nx;
@@ -2165,34 +2391,143 @@ export class SandEngine {
       }
 
       if (moveY < 0) {
-        const targetY = cy - 1;
-        if (targetY >= 0) {
+        const stepsUp = Math.min(2, Math.abs(moveY));
+        for (let k = 0; k < stepsUp; k++) {
+          const targetY = cy - 1;
+          if (targetY < 0) {
+            this.vy[ci] = 0;
+            this.remY[ci] = 0;
+            break;
+          }
           const uIdx = targetY * W + cx;
           if (this.canPassFor(ci, uIdx)) {
             const hitWater = this.mat[uIdx] === WATER;
             this.swapCells(ci, uIdx);
+            cy = targetY;
+            ci = uIdx;
             if (hitWater) {
-              this.vy[uIdx] = 0;
-              this.remY[uIdx] = 0;
+              this.vy[ci] = 0;
+              this.remY[ci] = 0;
+              break;
             }
           } else {
-            this.vy[ci] = 0;
-            this.remY[ci] = 0;
+            const upMat = this.mat[uIdx];
+            let slipped = false;
+            if (upMat !== BLOCK && upMat !== CONVEYOR) {
+              const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
+              for (let s = 0; s < 2; s++) {
+                const dx = cx + (s === 0 ? pref : -pref);
+                if (dx < 0 || dx >= W) continue;
+                const dIdx = targetY * W + dx;
+                if (this.canPassFor(ci, dIdx)) {
+                  const hitWater = this.mat[dIdx] === WATER;
+                  this.swapCells(ci, dIdx);
+                  cx = dx;
+                  cy = targetY;
+                  ci = dIdx;
+                  if (hitWater) {
+                    this.vy[ci] = 0;
+                    this.remY[ci] = 0;
+                  }
+                  slipped = true;
+                  break;
+                }
+              }
+            }
+            if (!slipped && this.vy[ci] < -0.45 && upMat !== BLOCK && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[uIdx] === 0 && targetY > 0) {
+              const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
+              const pushY = targetY - 1;
+              const pushXs = [cx + pref, cx - pref, cx];
+              for (let p = 0; p < 3; p++) {
+                const px = pushXs[p];
+                if (px < 0 || px >= W) continue;
+                if (px !== cx && (this.mat[targetY * W + px] === BLOCK || this.mat[targetY * W + px] === CONVEYOR)) continue;
+                const pushIdx = pushY * W + px;
+                if (this.hopperMask[pushIdx] === 0 && this.mat[pushIdx] === EMPTY && this.canEnterEmpty(upMat, pushIdx)) {
+                  this.swapCells(uIdx, pushIdx);
+                  this.vx[pushIdx] = px !== cx ? (px - cx) * (0.5 + Math.random() * 0.45) : (Math.random() - 0.5) * 0.75;
+                  this.vy[pushIdx] = -0.45 - Math.random() * 0.25;
+                  this.remX[pushIdx] = 0;
+                  this.remY[pushIdx] = 0;
+                  this.updated[pushIdx] = this.tickStamp;
+
+                  this.swapCells(ci, uIdx);
+                  cy = targetY;
+                  ci = uIdx;
+                  this.vy[ci] *= 0.85;
+                  slipped = true;
+                  break;
+                }
+              }
+            }
+            if (!slipped) {
+              if (this.vy[uIdx] < 0) {
+                this.remY[ci] = 0;
+              } else {
+                this.vy[ci] = 0;
+                this.remY[ci] = 0;
+              }
+              break;
+            }
           }
-        } else {
-          this.vy[ci] = 0;
-          this.remY[ci] = 0;
         }
       }
       return;
+    }
+
+    // Leaves float upward like MIX when submerged under WATER
+    if (self === LEAVES && cy > 0) {
+      const upIdx = (cy - 1) * W + cx;
+      if (this.mat[upIdx] === WATER && this.canSwapMove(ci, upIdx)) {
+        if (((this.tickCount + x * 3 + y) & 3) !== 0) {
+          this.vy[ci] = 0;
+          this.remY[ci] = 0;
+          this.swapCells(ci, upIdx);
+          return;
+        }
+      }
     }
 
     const belowIdx = cy + 1 < H ? (cy + 1) * W + cx : -1;
     const belowMat = belowIdx !== -1 ? this.mat[belowIdx] : BLOCK;
     const belowAllowed = belowIdx !== -1 && this.canPassFor(ci, belowIdx);
 
-    // Case 1: Directly in contact with passable WATER below -> slowly detach and sink through water
-    if (belowMat === WATER && belowAllowed) {
+    // Leaves resting on WATER float on the surface like MIX (until converted to Compost)
+    if (self === LEAVES && belowMat === WATER) {
+      if (
+        this.hopperMask[belowIdx] >= 4 &&
+        hopperModeOf(this.hopperMask[belowIdx]) === 'solid' &&
+        this.isHopperInwardOpen(this.hopperInward[belowIdx], 'solid') &&
+        this.canSwapMove(ci, belowIdx)
+      ) {
+        this.vy[ci] = 0;
+        this.remY[ci] = 0;
+        this.swapCells(ci, belowIdx);
+        return;
+      }
+      this.vy[ci] = 0;
+      this.remY[ci] = 0;
+      if (Math.random() < 0.09) {
+        const dir = ((this.tickCount + x + y) & 1) === 0 ? -1 : 1;
+        for (let k = 0; k < 2; k++) {
+          const sx = cx + (k === 0 ? dir : -dir);
+          if (sx < 0 || sx >= W) continue;
+          const sIdx = cy * W + sx;
+          if (this.canEnterEmpty(LEAVES, sIdx)) {
+            this.swapCells(ci, sIdx);
+            return;
+          }
+        }
+      }
+      return;
+    }
+
+    // Case 1: Directly in contact with passable WATER (or any fluid inside a solid hopper) below
+    if (
+      belowAllowed &&
+      (belowMat === WATER ||
+        (belowMat !== EMPTY && this.hopperMask[belowIdx] !== 0 && hopperModeOf(this.hopperMask[belowIdx]) === 'solid'))
+    ) {
       // Smoothly brake on entering water so fast drops don't punch through as a block
       if (this.vy[ci] > 0.21) {
         this.vy[ci] = 0.08 + hash2D(cx, cy, this.seed + 7) * 0.05;
@@ -2259,7 +2594,7 @@ export class SandEngine {
             this.swapCells(ci, dIdx);
             return true;
           }
-          if (dm === WATER && this.canSwapMove(ci, dIdx) && ((this.tickCount + x * 5 + y * 3) & 15) === 0) {
+          if (self !== LEAVES && dm === WATER && this.canSwapMove(ci, dIdx) && ((this.tickCount + x * 5 + y * 3) & 15) === 0) {
             this.vy[ci] = 0.08;
             this.remY[ci] = 0;
             this.swapCells(ci, dIdx);
@@ -2445,6 +2780,45 @@ export class SandEngine {
     this.vy[i] = 0.2;
     this.addCount(LEAVES, -1);
     this.addCount(COAL, 1);
+    this.updated[i] = this.tickStamp;
+    return true;
+  }
+
+  /** Hojas en contacto con agua se humedecen, consumen el agua tocada y se convierten en Compost pesado verde oscuro. */
+  private soakLeavesToCompost(x: number, y: number, i: number): boolean {
+    const W = this.width;
+    const H = this.height;
+    let waterIdx = -1;
+    if (y + 1 < H && this.mat[(y + 1) * W + x] === WATER) waterIdx = (y + 1) * W + x;
+    else if (y > 0 && this.mat[(y - 1) * W + x] === WATER) waterIdx = (y - 1) * W + x;
+    else if (x > 0 && this.mat[y * W + (x - 1)] === WATER) waterIdx = y * W + (x - 1);
+    else if (x + 1 < W && this.mat[y * W + (x + 1)] === WATER) waterIdx = y * W + (x + 1);
+
+    if (waterIdx === -1) return false;
+    this.fireLife[i] = 0;
+    if (Math.random() >= 0.03) return false;
+
+    this.mat[waterIdx] = EMPTY;
+    this.vx[waterIdx] = 0;
+    this.vy[waterIdx] = 0;
+    this.remX[waterIdx] = 0;
+    this.remY[waterIdx] = 0;
+    this.waterDir[waterIdx] = 0;
+    this.fireLife[waterIdx] = 0;
+    this.addCount(WATER, -1);
+    this.updated[waterIdx] = this.tickStamp;
+
+    const c = this.sampleColor(COMPOST, x, y);
+    this.mat[i] = COMPOST;
+    this.colR[i] = c.r;
+    this.colG[i] = c.g;
+    this.colB[i] = c.b;
+    this.vx[i] = 0;
+    this.vy[i] = 0.2;
+    this.remX[i] = 0;
+    this.remY[i] = 0;
+    this.addCount(LEAVES, -1);
+    this.addCount(COMPOST, 1);
     this.updated[i] = this.tickStamp;
     return true;
   }
@@ -2737,12 +3111,12 @@ export class SandEngine {
       return;
     }
 
-    // Water is denser than OIL and MIX: sink gently underneath them so they float cleanly on top
+    // Water is denser than OIL, MIX, and LEAVES: sink gently underneath them so they float cleanly on top
     if (cy + 1 < H) {
       const downIdx = (cy + 1) * W + cx;
       const dm = this.mat[downIdx];
-      if ((dm === OIL || dm === MIX) && this.canSwapMove(ci, downIdx)) {
-        if (Math.random() < (dm === MIX ? 0.55 : 0.65)) {
+      if ((dm === OIL || dm === MIX || dm === LEAVES) && this.canSwapMove(ci, downIdx)) {
+        if (Math.random() < (dm === MIX || dm === LEAVES ? 0.55 : 0.65)) {
           this.swapCells(ci, downIdx);
         }
         return;
@@ -2758,7 +3132,7 @@ export class SandEngine {
       this.waterDir[ci] = pref;
     }
 
-    // Try diagonal down calmly first (including sinking diagonally under OIL or MIX)
+    // Try diagonal down calmly first (including sinking diagonally under OIL, MIX, or LEAVES)
     if (cy + 1 < H) {
       const d1x = cx + pref;
       const d2x = cx - pref;
@@ -2768,7 +3142,7 @@ export class SandEngine {
         d1x >= 0 &&
         d1x < W &&
         (this.canEnterEmpty(WATER, nextRow + d1x) ||
-          ((this.mat[nextRow + d1x] === OIL || this.mat[nextRow + d1x] === MIX) &&
+          ((this.mat[nextRow + d1x] === OIL || this.mat[nextRow + d1x] === MIX || this.mat[nextRow + d1x] === LEAVES) &&
             this.canSwapMove(ci, nextRow + d1x)))
       ) {
         this.remX[ci] = 0;
@@ -2779,7 +3153,7 @@ export class SandEngine {
         d2x >= 0 &&
         d2x < W &&
         (this.canEnterEmpty(WATER, nextRow + d2x) ||
-          ((this.mat[nextRow + d2x] === OIL || this.mat[nextRow + d2x] === MIX) &&
+          ((this.mat[nextRow + d2x] === OIL || this.mat[nextRow + d2x] === MIX || this.mat[nextRow + d2x] === LEAVES) &&
             this.canSwapMove(ci, nextRow + d2x)))
       ) {
         this.waterDir[ci] = -pref;
@@ -2816,6 +3190,7 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === COMPOST ||
           m === MIX ||
           m === LAVA ||
           m === OIL ||
@@ -3040,6 +3415,7 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === COMPOST ||
           m === MIX ||
           m === ACID ||
           m === GAS ||
@@ -3267,6 +3643,7 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === COMPOST ||
           m === MIX ||
           m === ACID ||
           m === GAS ||
@@ -3494,7 +3871,7 @@ export class SandEngine {
 
     // Handle upward launch arc (e.g. expelled from a hopper)
     if (this.vy[ci] < 0) {
-      const ny = this.vy[ci] + 0.015;
+      const ny = this.vy[ci] + 0.06;
       const nx = this.vx[ci] * 0.985;
       this.vy[ci] = ny;
       this.vx[ci] = Math.abs(nx) < 0.03 ? 0 : nx;
@@ -3516,13 +3893,75 @@ export class SandEngine {
           this.remX[ci] = 0;
         }
       }
-      if (moveY < 0 && cy > 0) {
-        const uIdx = (cy - 1) * W + cx;
-        if (this.canEnterEmpty(MIX, uIdx) || (this.mat[uIdx] === WATER && this.canSwapMove(ci, uIdx))) {
-          this.swapCells(ci, uIdx);
-        } else {
-          this.vy[ci] = 0;
-          this.remY[ci] = 0;
+      if (moveY < 0) {
+        const stepsUp = Math.min(2, Math.abs(moveY));
+        for (let k = 0; k < stepsUp; k++) {
+          const targetY = cy - 1;
+          if (targetY < 0) {
+            this.vy[ci] = 0;
+            this.remY[ci] = 0;
+            break;
+          }
+          const uIdx = targetY * W + cx;
+          if (this.canEnterEmpty(MIX, uIdx) || (this.mat[uIdx] === WATER && this.canSwapMove(ci, uIdx))) {
+            this.swapCells(ci, uIdx);
+            cy = targetY;
+            ci = uIdx;
+          } else {
+            const upMat = this.mat[uIdx];
+            let slipped = false;
+            if (upMat !== BLOCK && upMat !== CONVEYOR) {
+              const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
+              for (let s = 0; s < 2; s++) {
+                const dx = cx + (s === 0 ? pref : -pref);
+                if (dx < 0 || dx >= W) continue;
+                const dIdx = targetY * W + dx;
+                if (this.canEnterEmpty(MIX, dIdx) || (this.mat[dIdx] === WATER && this.canSwapMove(ci, dIdx))) {
+                  this.swapCells(ci, dIdx);
+                  cx = dx;
+                  cy = targetY;
+                  ci = dIdx;
+                  slipped = true;
+                  break;
+                }
+              }
+            }
+            if (!slipped && this.vy[ci] < -0.45 && upMat !== BLOCK && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[uIdx] === 0 && targetY > 0) {
+              const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
+              const pushY = targetY - 1;
+              const pushXs = [cx + pref, cx - pref, cx];
+              for (let p = 0; p < 3; p++) {
+                const px = pushXs[p];
+                if (px < 0 || px >= W) continue;
+                if (px !== cx && (this.mat[targetY * W + px] === BLOCK || this.mat[targetY * W + px] === CONVEYOR)) continue;
+                const pushIdx = pushY * W + px;
+                if (this.hopperMask[pushIdx] === 0 && this.mat[pushIdx] === EMPTY && this.canEnterEmpty(upMat, pushIdx)) {
+                  this.swapCells(uIdx, pushIdx);
+                  this.vx[pushIdx] = px !== cx ? (px - cx) * (0.5 + Math.random() * 0.45) : (Math.random() - 0.5) * 0.75;
+                  this.vy[pushIdx] = -0.45 - Math.random() * 0.25;
+                  this.remX[pushIdx] = 0;
+                  this.remY[pushIdx] = 0;
+                  this.updated[pushIdx] = this.tickStamp;
+
+                  this.swapCells(ci, uIdx);
+                  cy = targetY;
+                  ci = uIdx;
+                  this.vy[ci] *= 0.85;
+                  slipped = true;
+                  break;
+                }
+              }
+            }
+            if (!slipped) {
+              if (this.vy[uIdx] < 0) {
+                this.remY[ci] = 0;
+              } else {
+                this.vy[ci] = 0;
+                this.remY[ci] = 0;
+              }
+              break;
+            }
+          }
         }
       }
       return;
@@ -3547,6 +3986,17 @@ export class SandEngine {
 
     // Resting on WATER: float softly and slide gently into adjacent open surface cells
     if (belowMat === WATER) {
+      if (
+        this.hopperMask[belowIdx] >= 4 &&
+        hopperModeOf(this.hopperMask[belowIdx]) === 'solid' &&
+        this.isHopperInwardOpen(this.hopperInward[belowIdx], 'solid') &&
+        this.canSwapMove(ci, belowIdx)
+      ) {
+        this.vy[ci] = 0;
+        this.remY[ci] = 0;
+        this.swapCells(ci, belowIdx);
+        return;
+      }
       this.vy[ci] = 0;
       this.remY[ci] = 0;
       if (Math.random() < 0.09) {
@@ -4335,18 +4785,46 @@ export class SandEngine {
 
   private stepSnowTilted(x: number, y: number, i: number): void {
     const self = this.mat[i] as PaintableMat;
+    if (self === LEAVES && this.soakLeavesToCompost(x, y, i)) return;
     const W = this.width;
     const H = this.height;
     const gx = this.gravX;
     const gy = this.gravY;
+
+    if (self === LEAVES) {
+      const [upDx, upDy] = this.gravUpDirs[0];
+      const ux = x + upDx;
+      const uy = y + upDy;
+      if (ux >= 0 && ux < W && uy >= 0 && uy < H) {
+        const uIdx = uy * W + ux;
+        if (this.mat[uIdx] === WATER && this.canSwapMove(i, uIdx) && ((this.tickCount + x * 3 + y) & 3) !== 0) {
+          this.vx[i] = 0;
+          this.vy[i] = 0;
+          this.remX[i] = 0;
+          this.remY[i] = 0;
+          this.swapCells(i, uIdx);
+          return;
+        }
+      }
+    }
+
     const dirs = this.pickDownhillNeighbors(this.gravDownDirs, ((this.tickCount + x + y) & 1) === 0 ? -1 : 1);
 
     const [pDx, pDy] = dirs[0];
     const px = x + pDx;
     const py = y + pDy;
     const pIdx = px >= 0 && px < W && py >= 0 && py < H ? py * W + px : -1;
+
+    if (self === LEAVES && pIdx !== -1 && this.mat[pIdx] === WATER && this.hopperMask[pIdx] === 0) {
+      this.vx[i] = 0;
+      this.vy[i] = 0;
+      this.remX[i] = 0;
+      this.remY[i] = 0;
+      return;
+    }
+
     const primaryOpen = pIdx !== -1 && this.canPassFor(i, pIdx);
-    const inWater = primaryOpen && this.mat[pIdx] === WATER;
+    const inWater = self !== LEAVES && primaryOpen && this.mat[pIdx] === WATER;
 
     const accel = inWater ? 0.008 : 0.025;
     const maxSpeed = inWater ? 0.21 : 0.62;
@@ -4364,7 +4842,13 @@ export class SandEngine {
     this.vx[i] = nvx;
     this.vy[i] = nvy;
 
-    const res = this.advanceAlongVector(x, y, i, (src, dst) => this.canPassFor(src, dst));
+    const res = this.advanceAlongVector(x, y, i, (src, dst) =>
+      self === LEAVES
+        ? this.hopperMask[dst] !== 0 && hopperModeOf(this.hopperMask[dst]) === 'solid'
+          ? this.canPassFor(src, dst)
+          : this.canEnterEmpty(LEAVES, dst)
+        : this.canPassFor(src, dst)
+    );
     if (res.moved) return;
 
     // Keep accumulated sub-pixel velocity when falling cleanly through open air
@@ -4382,7 +4866,7 @@ export class SandEngine {
           this.swapCells(res.ci, ni);
           return;
         }
-        if (dm === WATER && this.canSwapMove(res.ci, ni) && ((this.tickCount + x * 5 + y * 3) & 15) === 0) {
+        if (self !== LEAVES && dm === WATER && this.canSwapMove(res.ci, ni) && ((this.tickCount + x * 5 + y * 3) & 15) === 0) {
           this.swapCells(res.ci, ni);
           return;
         }
@@ -4481,19 +4965,19 @@ export class SandEngine {
     this.vy[ci] = 0;
     this.remY[ci] = 0;
 
-    // WATER is denser than OIL and MIX: dive gently downhill through them so they float on top
+    // WATER is denser than OIL, MIX, and LEAVES: dive gently downhill through them so they float on top
     if (mat === WATER && pNx >= 0 && pNx < W && pNy >= 0 && pNy < H) {
       const pIdx = pNy * W + pNx;
       const pm = this.mat[pIdx];
-      if ((pm === OIL || pm === MIX) && this.canSwapMove(ci, pIdx)) {
-        if (Math.random() < (pm === MIX ? 0.55 : 0.65)) {
+      if ((pm === OIL || pm === MIX || pm === LEAVES) && this.canSwapMove(ci, pIdx)) {
+        if (Math.random() < (pm === MIX || pm === LEAVES ? 0.55 : 0.65)) {
           this.swapCells(ci, pIdx);
         }
         return;
       }
     }
 
-    // 2. Steep downhill diagonal steps (including water sinking under oil or mix)
+    // 2. Steep downhill diagonal steps (including water sinking under oil, mix, or leaves)
     for (let k = 1; k < Math.min(3, dirs.length); k++) {
       const [dx, dy] = dirs[k];
       const nx = cx + dx;
@@ -4501,7 +4985,7 @@ export class SandEngine {
       if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
       const ni = ny * W + nx;
       const waterUnderFloat =
-        mat === WATER && (this.mat[ni] === OIL || this.mat[ni] === MIX) && this.canSwapMove(ci, ni);
+        mat === WATER && (this.mat[ni] === OIL || this.mat[ni] === MIX || this.mat[ni] === LEAVES) && this.canSwapMove(ci, ni);
       if (this.canEnterEmpty(mat, ni) || waterUnderFloat) {
         if (slideRate >= 0.99 || waterUnderFloat) {
           this.remX[ci] = 0;
@@ -4569,6 +5053,7 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === COMPOST ||
           m === MIX ||
           (m !== EMPTY && m !== mat) ||
           (fm !== 0 && !(fm & (1 << mat)))
@@ -4976,7 +5461,7 @@ export class SandEngine {
             if (x < 0 || x >= W) continue;
             const ci = rowBase + x;
             const m = this.mat[ci];
-            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
+            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== COMPOST && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
 
             const nx = x + dx;
             if (nx < 0 || nx >= W) continue;
@@ -5017,7 +5502,7 @@ export class SandEngine {
             if (y < 0 || y >= H) continue;
             const ci = y * W + colX;
             const m = this.mat[ci];
-            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
+            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== COMPOST && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
 
             const ny = y + dy;
             if (ny < 0 || ny >= H) continue;
@@ -5046,9 +5531,6 @@ export class SandEngine {
   private stepHoppers(stamp: number): void {
     if (this.hoppers.size === 0 || this.tickCount % 2 !== 0) return;
 
-    const W = this.width;
-    const H = this.height;
-
     // Primero los tramos más cercanos a la salida del recorrido, para que vayan dejando sitio
     const depth = (tile: HopperTile): number => {
       let count = 0;
@@ -5068,7 +5550,7 @@ export class SandEngine {
     const W = this.width;
     const H = this.height;
     const { tx, ty, mode } = hopper;
-    const tube = mode === 'solid' ? 1 : 2;
+    const tube = mode === 'solid' ? 1 : mode === 'liquid' ? 2 : 3;
     const push = HOPPER_DIR_CODE[hopper.dir];
     const out = HOPPER_DIR_CODE[hopper.out];
     const exitX = HOPPER_VEC_X[out];
@@ -5115,9 +5597,16 @@ export class SandEngine {
           this.remX[ni] = 0;
           this.remY[ni] = 0;
           if (ejects) {
-            const fast = m === SAND || mode === 'liquid';
-            const fwd = fast ? 1.85 + Math.random() * 0.45 : 0.65 + Math.random() * 0.14;
-            const lat = (Math.random() - 0.5) * (fast ? 2 : 1.4);
+            const fast = m === SAND || m === COAL || m === COMPOST || mode === 'liquid';
+            let fwd: number;
+            if (mode === 'solid' && exitY === -1) {
+              fwd = fast ? 2.0 + Math.random() * 0.35 : 1.12 + Math.random() * 0.22;
+            } else {
+              fwd = fast ? 1.85 + Math.random() * 0.45 : 0.65 + Math.random() * 0.14;
+            }
+            const lat =
+              (Math.random() - 0.5) *
+              (mode === 'solid' && exitY === -1 ? (fast ? 1.4 : 1.05) : fast ? 2 : 1.4);
             this.vx[ni] = exitX * fwd + Math.abs(exitY) * lat;
             this.vy[ni] = exitY * fwd + Math.abs(exitX) * lat;
             if (exitY === 0) this.vy[ni] = fast ? -0.35 : -0.22;
@@ -5127,7 +5616,213 @@ export class SandEngine {
         }
         if (moved) break;
       }
+
+      if (!moved && isExit) {
+        const perpX = HOPPER_PERP_X[out];
+        const perpY = HOPPER_PERP_Y[out];
+        for (const spread of [0, side, -side]) {
+          const nx = x + exitX + perpX * spread;
+          const ny = y + exitY + perpY * spread;
+          if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+          const inTile = nx >= tx && nx < tx + TILE_SIZE && ny >= ty && ny < ty + TILE_SIZE;
+          const beyondExit = (nx - tx - 2) * exitX + (ny - ty - 2) * exitY > 2;
+          if (inTile || !beyondExit) continue;
+          const ni = ny * W + nx;
+          const fNi = this.filterMask[ni];
+          if (fNi !== 0 && !(fNi & (1 << m))) continue;
+          const pushedLen = this.tryHopperPressurePush(nx, ny, ni, exitX, exitY, perpX, perpY, mode, stamp);
+          if (pushedLen === 0) continue;
+          if (!this.canHopperMove(ci, ni)) continue;
+
+          this.swapCells(ci, ni);
+          this.updated[ni] = stamp;
+          this.remX[ni] = 0;
+          this.remY[ni] = 0;
+          if (mode === 'solid' && exitY === -1 && pushedLen <= 5) {
+            const topIdx = this.pressurePath[pushedLen - 1];
+            if (this.hopperMask[topIdx] === 0 && isLooseMat(this.mat[topIdx])) {
+              this.vx[topIdx] = (Math.random() - 0.5) * 1.5;
+              this.vy[topIdx] = -0.6 - Math.random() * 0.4;
+            }
+            const fast = m === SAND || m === COAL || m === COMPOST;
+            const scale = pushedLen === 2 ? 0.92 : 0.72;
+            const fwd = (fast ? 2.0 + Math.random() * 0.35 : 1.12 + Math.random() * 0.22) * scale;
+            const lat = (Math.random() - 0.5) * (fast ? 1.4 : 1.05);
+            this.vx[ni] = lat;
+            this.vy[ni] = -fwd;
+          } else {
+            this.vx[ni] = 0;
+            this.vy[ni] = 0;
+          }
+          break;
+        }
+      }
     }
+  }
+
+  /**
+   * Cuando la salida de una tolva está tapada por un montón de partículas,
+   * busca el hueco libre más cercano en un radio de hasta 10px (hacia el frente o los lados)
+   * y empuja la cadena de partículas un paso hacia ese hueco.
+   * Devuelve la longitud de la cadena movida (>= 2), o 0 si no hubo espacio.
+   */
+  private tryHopperPressurePush(
+    nx: number,
+    ny: number,
+    ni: number,
+    exitX: number,
+    exitY: number,
+    perpX: number,
+    perpY: number,
+    mode: HopperMode,
+    stamp: number
+  ): number {
+    const m0 = this.mat[ni];
+    if (m0 === EMPTY || m0 === BLOCK || m0 === CONVEYOR) return 0;
+    if (mode === 'gas' && m0 !== STEAM && m0 !== GAS) return 0;
+    if (!isLooseMat(m0) && m0 !== FIRE && m0 !== SPARK) return 0;
+    if (this.hopperMask[ni] !== 0) return 0;
+
+    this.pressureStamp += 1;
+    if (this.pressureStamp > 0x7fffffff) {
+      this.pressureVisited.fill(0);
+      this.pressureStamp = 1;
+    }
+    const pStamp = this.pressureStamp;
+    const W = this.width;
+    const H = this.height;
+    const loc0 = HOPPER_PRESSURE_REACH * PRESSURE_BFS_SIDE + HOPPER_PRESSURE_REACH;
+    this.pressureVisited[loc0] = pStamp;
+    this.pressureParent[loc0] = -1;
+    this.pressureDist[loc0] = 0;
+    this.pressureQueue[0] = loc0;
+    let head = 0;
+    let tail = 1;
+    const maxR2 = HOPPER_PRESSURE_REACH * HOPPER_PRESSURE_REACH;
+
+    while (head < tail) {
+      const loc = this.pressureQueue[head++];
+      const d = this.pressureDist[loc];
+      if (d >= HOPPER_PRESSURE_REACH) continue;
+
+      const lx = loc % PRESSURE_BFS_SIDE;
+      const ly = (loc / PRESSURE_BFS_SIDE) | 0;
+      const cx = nx + lx - HOPPER_PRESSURE_REACH;
+      const cy = ny + ly - HOPPER_PRESSURE_REACH;
+      const curr = cy * W + cx;
+      const currMat = this.mat[curr];
+      const s = Math.random() < 0.5 ? 1 : -1;
+
+      for (let k = 0; k < 5; k++) {
+        let odx = 0;
+        let ody = 0;
+        if (k === 0) {
+          odx = exitX;
+          ody = exitY;
+        } else if (k === 1) {
+          odx = exitX + s * perpX;
+          ody = exitY + s * perpY;
+        } else if (k === 2) {
+          odx = exitX - s * perpX;
+          ody = exitY - s * perpY;
+        } else if (k === 3) {
+          odx = s * perpX;
+          ody = s * perpY;
+        } else {
+          odx = -s * perpX;
+          ody = -s * perpY;
+        }
+
+        const nlx = lx + odx;
+        const nly = ly + ody;
+        if (nlx < 0 || nlx >= PRESSURE_BFS_SIDE || nly < 0 || nly >= PRESSURE_BFS_SIDE) continue;
+        const gx = cx + odx;
+        const gy = cy + ody;
+        if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+        const rx = gx - nx;
+        const ry = gy - ny;
+        if (rx * rx + ry * ry > maxR2) continue;
+
+        const nloc = nly * PRESSURE_BFS_SIDE + nlx;
+        if (this.pressureVisited[nloc] === pStamp) continue;
+
+        if (odx !== 0 && ody !== 0) {
+          const sideA = this.mat[cy * W + gx];
+          const sideB = this.mat[gy * W + cx];
+          if ((sideA === BLOCK || sideA === CONVEYOR) && (sideB === BLOCK || sideB === CONVEYOR)) continue;
+        }
+
+        const next = gy * W + gx;
+        const nm = this.mat[next];
+
+        let isFree = false;
+        if (nm === EMPTY) {
+          if (this.canEnterEmpty(currMat, next)) {
+            isFree = true;
+          } else {
+            continue;
+          }
+        } else if (
+          mode === 'solid' &&
+          (nm === WATER || nm === OIL || nm === GAS) &&
+          this.hopperMask[next] === 0 &&
+          this.filterMask[curr] === 0 &&
+          this.canSwapMove(curr, next)
+        ) {
+          isFree = true;
+        } else if (
+          mode === 'liquid' &&
+          (nm === STEAM || nm === GAS) &&
+          this.hopperMask[next] === 0 &&
+          this.filterMask[curr] === 0 &&
+          this.canSwapMove(curr, next)
+        ) {
+          isFree = true;
+        }
+
+        if (isFree) {
+          let len = 0;
+          this.pressureRev[len++] = next;
+          let curLoc = loc;
+          while (curLoc !== -1) {
+            const clx = curLoc % PRESSURE_BFS_SIDE;
+            const cly = (curLoc / PRESSURE_BFS_SIDE) | 0;
+            const cgx = nx + clx - HOPPER_PRESSURE_REACH;
+            const cgy = ny + cly - HOPPER_PRESSURE_REACH;
+            this.pressureRev[len++] = cgy * W + cgx;
+            curLoc = this.pressureParent[curLoc];
+          }
+          for (let i = 0; i < len; i++) {
+            this.pressurePath[i] = this.pressureRev[len - 1 - i];
+          }
+          for (let j = len - 2; j >= 0; j--) {
+            const src = this.pressurePath[j];
+            const dst = this.pressurePath[j + 1];
+            this.swapCells(src, dst);
+            this.updated[dst] = stamp;
+            this.vx[dst] = 0;
+            this.vy[dst] = 0;
+            this.remX[dst] = 0;
+            this.remY[dst] = 0;
+          }
+          return len;
+        }
+
+        if (nm === BLOCK || nm === CONVEYOR) continue;
+        if (mode === 'gas' && nm !== STEAM && nm !== GAS) continue;
+        if (!isLooseMat(nm) && nm !== FIRE && nm !== SPARK) continue;
+        if (this.hopperMask[next] !== 0) continue;
+        const fDst = this.filterMask[next];
+        if (fDst !== 0 && !(fDst & (1 << currMat))) continue;
+
+        this.pressureVisited[nloc] = pStamp;
+        this.pressureParent[nloc] = loc;
+        this.pressureDist[nloc] = d + 1;
+        this.pressureQueue[tail++] = nloc;
+      }
+    }
+
+    return 0;
   }
 
   step(): void {
@@ -5165,6 +5860,7 @@ export class SandEngine {
             const i = y * W + x;
             const m = this.mat[i];
             if (this.updated[i] === stamp) continue;
+            if (this.hopperMask[i] !== 0 && isHopperCargo(m, hopperModeOf(this.hopperMask[i]))) continue;
             if (m === GAS) {
               this.stepGas(x, y, i);
             } else if (m === STEAM) {
@@ -5201,7 +5897,7 @@ export class SandEngine {
             continue;
           }
 
-          if (m === SAND || m === COAL) {
+          if (m === SAND || m === COAL || m === COMPOST) {
             this.stepSand(x, y, i);
           } else if (m === WATER) {
             this.stepWater(x, y, i);
@@ -5253,6 +5949,7 @@ export class SandEngine {
       forEachOriented(-this.gravX, -this.gravY, (x, y, i) => {
         if (this.updated[i] === stamp) return;
         const m = this.mat[i];
+        if (this.hopperMask[i] !== 0 && isHopperCargo(m, hopperModeOf(this.hopperMask[i]))) return;
         if (m === GAS) {
           this.stepGas(x, y, i);
         } else if (m === STEAM) {
@@ -5284,7 +5981,7 @@ export class SandEngine {
         return;
       }
 
-      if (m === SAND || m === COAL) {
+      if (m === SAND || m === COAL || m === COMPOST) {
         this.stepSandTilted(x, y, i);
       } else if (m === WATER) {
         this.stepLiquidTilted(x, y, i, WATER, 0.16, 2.4, 1.0, 0.65, 0.25, 0.5, 0.35);
@@ -5372,7 +6069,7 @@ export class SandEngine {
           data[p + 1] = clampByte(this.bgG + (this.colG[i] - this.bgG) * mix);
           data[p + 2] = clampByte(this.bgB + (this.colB[i] - this.bgB) * mix);
           data[p + 3] = 255;
-        } else if ((m === LEAVES && this.fireLife[i] === 0) || m === COAL) {
+        } else if ((m === LEAVES && this.fireLife[i] === 0) || m === COAL || m === COMPOST) {
           const light = y > 0 && this.mat[i - W] === EMPTY ? 12 : 0;
           data[p] = clampByte(this.colR[i] + light);
           data[p + 1] = clampByte(this.colG[i] + light);
@@ -5746,10 +6443,10 @@ export class SandEngine {
             const p = (gy * W + gx) * 4;
             const borderShade = isCorner ? 176 : isArrowPixel ? 178 : 146;
 
-            // Las bombas se distinguen por un tono azulado
-            data[p] = borderShade - (hopper.mode === 'liquid' ? 70 : 0);
-            data[p + 1] = borderShade + 5;
-            data[p + 2] = borderShade + (hopper.mode === 'liquid' ? 60 : 12);
+            // Las bombas son azuladas y las tolvas de gases verdosas
+            data[p] = hopper.mode === 'liquid' ? borderShade - 70 : hopper.mode === 'gas' ? borderShade - 34 : borderShade;
+            data[p + 1] = hopper.mode === 'gas' ? borderShade + 48 : borderShade + 5;
+            data[p + 2] = hopper.mode === 'liquid' ? borderShade + 60 : hopper.mode === 'gas' ? borderShade - 60 : borderShade + 12;
             data[p + 3] = 255;
           }
         }

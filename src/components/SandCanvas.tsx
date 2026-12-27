@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
-import { ACID, COAL, GAS, LAVA, LEAVES, MIX, OIL, SAND, SandEngine, SNOW, STEAM, WATER, type PaintableMat } from '../sim/sandEngine';
+import { ACID, COAL, COMPOST, GAS, LAVA, LEAVES, MIX, OIL, SAND, SandEngine, SNOW, STEAM, WATER, type PaintableMat } from '../sim/sandEngine';
 import {
   TILE_SIZE,
   type FilterElement,
   type HopperDirection,
+  type HoverInfo,
   type EraseTarget,
   type HopperMode,
   type SimStats,
@@ -22,12 +23,14 @@ interface SandCanvasProps {
   background: [number, number, number];
   paused: boolean;
   gravityAngle: number;
+  showInfoBar: boolean;
   resetToken: number;
   stepToken: number;
   zoomResetToken: number;
   onZoomChange: (zoom: number) => void;
   onHopperDirection: (dir: HopperDirection) => void;
   onStats: (stats: SimStats) => void;
+  onHoverInfo: (info: HoverInfo | null) => void;
   onFirstInteract: () => void;
 }
 
@@ -95,6 +98,7 @@ function toolToPaintMaterial(tool: ToolMode | null): PaintableMat | null {
   if (tool === 'mix') return MIX;
   if (tool === 'leaves') return LEAVES;
   if (tool === 'coal') return COAL;
+  if (tool === 'compost') return COMPOST;
   if (tool === 'acid') return ACID;
   if (tool === 'gas') return GAS;
   return null;
@@ -109,6 +113,7 @@ function filterElementToMat(el: FilterElement): PaintableMat {
   if (el === 'mix') return MIX;
   if (el === 'leaves') return LEAVES;
   if (el === 'coal') return COAL;
+  if (el === 'compost') return COMPOST;
   if (el === 'acid') return ACID;
   if (el === 'gas') return GAS;
   return SAND;
@@ -124,6 +129,7 @@ const FILTER_PREVIEW_COLOR: Record<FilterElement, string> = {
   mix: 'rgba(232, 114, 240, 0.28)',
   leaves: 'rgba(92, 170, 70, 0.28)',
   coal: 'rgba(92, 92, 96, 0.35)',
+  compost: 'rgba(34, 78, 30, 0.35)',
   acid: 'rgba(176, 222, 44, 0.3)',
   gas: 'rgba(206, 214, 96, 0.22)',
 };
@@ -140,12 +146,14 @@ export function SandCanvas({
   background,
   paused,
   gravityAngle,
+  showInfoBar,
   resetToken,
   stepToken,
   zoomResetToken,
   onZoomChange,
   onHopperDirection,
   onStats,
+  onHoverInfo,
   onFirstInteract,
 }: SandCanvasProps) {
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -153,7 +161,6 @@ export function SandCanvas({
   const engineRef = useRef<SandEngine | null>(null);
   const lastConveyorDirRef = useRef<-1 | 1>(1);
   const lastHopperDirRef = useRef<HopperDirection>('up');
-  const lastFilterDirRef = useRef<-1 | 1>(1);
 
   const viewRef = useRef({ zoom: 1, panX: 0, panY: 0 });
   const touchMapRef = useRef(new Map<number, { clientX: number; clientY: number }>());
@@ -181,9 +188,11 @@ export function SandCanvas({
     background,
     paused,
     gravityAngle,
+    showInfoBar,
     onZoomChange,
     onHopperDirection,
     onStats,
+    onHoverInfo,
     onFirstInteract,
   });
   propsRef.current = {
@@ -198,9 +207,11 @@ export function SandCanvas({
     background,
     paused,
     gravityAngle,
+    showInfoBar,
     onZoomChange,
     onHopperDirection,
     onStats,
+    onHoverInfo,
     onFirstInteract,
   };
 
@@ -237,22 +248,24 @@ export function SandCanvas({
       );
     }
 
+    const prevH = engine.height;
     engine.resize(gridWidth, gridHeight);
     offscreen.width = engine.width;
     offscreen.height = engine.height;
+    const deltaH = engine.height - prevH;
 
     const v = viewRef.current;
     const viewW = engine.width / v.zoom;
     const viewH = engine.height / v.zoom;
     v.panX = Math.max(0, Math.min(Math.max(0, engine.width - viewW), v.panX));
-    v.panY = Math.max(0, Math.min(Math.max(0, engine.height - viewH), v.panY));
+    v.panY = Math.max(0, Math.min(Math.max(0, engine.height - viewH), v.panY + deltaH));
 
     const p = pointerRef.current;
     p.active = false;
     p.pointerId = null;
     p.tileAnchor = null;
     if (p.gridX !== null) p.gridX = Math.max(0, Math.min(engine.width - 1, p.gridX));
-    if (p.gridY !== null) p.gridY = Math.max(0, Math.min(engine.height - 1, p.gridY));
+    if (p.gridY !== null) p.gridY = Math.max(0, Math.min(engine.height - 1, p.gridY + deltaH));
 
     propsRef.current.onStats(engine.getStats());
   }, [gridWidth, gridHeight]);
@@ -297,7 +310,7 @@ export function SandCanvas({
         );
         propsRef.current.onStats(engine.getStats());
       }
-      if (tool !== 'block' && tool !== 'conveyor' && tool !== 'hopper' && tool !== 'filter' && tool !== 'emitter' && tool !== 'sink' && tool !== 'portal') {
+      if (tool !== 'block' && tool !== 'conveyor' && tool !== 'hopper' && tool !== 'emitter' && tool !== 'sink' && tool !== 'portal') {
         p.tileAnchor = null;
       }
     }
@@ -503,10 +516,14 @@ export function SandCanvas({
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       e.preventDefault();
 
-      // When no tool is selected, click-and-drag pans the zoomed viewport
+      // When no tool is selected, update hover coords and pan zoomed viewport if zoomed
       if (propsRef.current.tool === null) {
+        const { gx, gy } = toGridCoords(e.clientX, e.clientY);
+        const p = pointerRef.current;
+        p.gridX = Math.max(0, Math.min(engine.width - 1, gx));
+        p.gridY = Math.max(0, Math.min(engine.height - 1, gy));
+        p.inside = true;
         if (viewRef.current.zoom > 1.01) {
-          const { gx, gy } = toGridCoords(e.clientX, e.clientY);
           panDragRef.current = { pointerId: e.pointerId, anchorGx: gx, anchorGy: gy };
           syncCursor();
           try {
@@ -550,12 +567,13 @@ export function SandCanvas({
       const paintMat = toolToPaintMaterial(activeTool);
 
       if (paintMat !== null) {
-        const { left, top } = SandEngine.getSquareOrigin(clampedX, clampedY, size);
-        engine.paintMaterialSquare(paintMat, left, top, size);
+        const { left, top } = SandEngine.getSquareOrigin(clampedX, clampedY, TILE_SIZE);
+        engine.paintMaterialSquare(paintMat, left, top, TILE_SIZE);
       } else if (activeTool === 'block') {
-        const origin = SandEngine.getTileOrigin(clampedX, clampedY);
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         const col = origin.left / TILE_SIZE;
-        const row = origin.top / TILE_SIZE;
+        const row = (origin.top - phaseY) / TILE_SIZE;
         p.tileAnchor = {
           firstLeft: origin.left,
           firstTop: origin.top,
@@ -567,9 +585,10 @@ export function SandCanvas({
         };
         engine.placeBlockTile(origin.left, origin.top);
       } else if (activeTool === 'conveyor') {
-        const origin = SandEngine.getTileOrigin(clampedX, clampedY);
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         const col = origin.left / TILE_SIZE;
-        const row = origin.top / TILE_SIZE;
+        const row = (origin.top - phaseY) / TILE_SIZE;
         const dir = lastConveyorDirRef.current;
         p.tileAnchor = {
           firstLeft: origin.left,
@@ -580,11 +599,17 @@ export function SandCanvas({
           dir,
           dirLocked: false,
         };
-        engine.placeConveyorTile(origin.left, origin.top, dir);
+        const filterMats = propsRef.current.filterElements.map(filterElementToMat);
+        if (filterMats.length === 0) {
+          engine.placeConveyorTile(origin.left, origin.top, dir);
+        } else {
+          engine.placeFilterTile(origin.left, origin.top, dir, filterMats);
+        }
       } else if (activeTool === 'hopper') {
-        const origin = SandEngine.getTileOrigin(clampedX, clampedY);
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         const col = origin.left / TILE_SIZE;
-        const row = origin.top / TILE_SIZE;
+        const row = (origin.top - phaseY) / TILE_SIZE;
         p.tileAnchor = {
           firstLeft: origin.left,
           firstTop: origin.top,
@@ -595,34 +620,15 @@ export function SandCanvas({
           dirLocked: false,
         };
         engine.placeHopperTile(origin.left, origin.top, lastHopperDirRef.current, propsRef.current.hopperMode);
-      } else if (activeTool === 'filter') {
-        const origin = SandEngine.getTileOrigin(clampedX, clampedY);
-        const col = origin.left / TILE_SIZE;
-        const row = origin.top / TILE_SIZE;
-        const dir = lastFilterDirRef.current;
-        p.tileAnchor = {
-          firstLeft: origin.left,
-          firstTop: origin.top,
-          anchorX: clampedX,
-          lastCol: col,
-          lastRow: row,
-          dir,
-          dirLocked: false,
-        };
-        engine.placeFilterTile(
-          origin.left,
-          origin.top,
-          dir,
-          propsRef.current.filterElements.map(filterElementToMat)
-        );
       } else if (activeTool === 'emitter' || activeTool === 'sink') {
-        const origin = SandEngine.getTileOrigin(clampedX, clampedY);
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         p.tileAnchor = {
           firstLeft: origin.left,
           firstTop: origin.top,
           anchorX: clampedX,
           lastCol: origin.left / TILE_SIZE,
-          lastRow: origin.top / TILE_SIZE,
+          lastRow: (origin.top - phaseY) / TILE_SIZE,
           dir: 1,
           dirLocked: false,
         };
@@ -683,12 +689,15 @@ export function SandCanvas({
         p.vy = p.vy * 0.45 + Math.max(-180, Math.min(180, instVy)) * 0.55;
       }
 
+      const rect = displayCanvas.getBoundingClientRect();
+      const inRect =
+        e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
       p.prevGridX = p.gridX ?? clampedX;
       p.prevGridY = p.gridY ?? clampedY;
       p.gridX = clampedX;
       p.gridY = clampedY;
       p.lastMoveTime = now;
-      p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+      p.inside = inRect && gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
 
       if (!p.active) return;
 
@@ -696,32 +705,40 @@ export function SandCanvas({
       const paintMat = toolToPaintMaterial(activeTool);
 
       if (paintMat !== null) {
-        engine.paintMaterialLine(paintMat, p.prevGridX, p.prevGridY, clampedX, clampedY, size);
+        engine.paintMaterialLine(paintMat, p.prevGridX, p.prevGridY, clampedX, clampedY, TILE_SIZE);
       } else if (activeTool === 'block' && p.tileAnchor) {
         const anchor = p.tileAnchor;
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const targetCol = Math.floor(clampedX / TILE_SIZE);
-        const targetRow = Math.floor(clampedY / TILE_SIZE);
+        const targetRow = Math.floor((clampedY - phaseY) / TILE_SIZE);
         if (targetCol !== anchor.lastCol || targetRow !== anchor.lastRow) {
           walkGridLine(anchor.lastCol, anchor.lastRow, targetCol, targetRow, (col, row) => {
             if (col === anchor.lastCol && row === anchor.lastRow) return;
-            engine.placeBlockTile(col * TILE_SIZE, row * TILE_SIZE);
+            engine.placeBlockTile(col * TILE_SIZE, row * TILE_SIZE + phaseY);
           });
           anchor.lastCol = targetCol;
           anchor.lastRow = targetRow;
         }
       } else if (activeTool === 'conveyor' && p.tileAnchor) {
         const anchor = p.tileAnchor;
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const filterMats = propsRef.current.filterElements.map(filterElementToMat);
+        const isFiltering = filterMats.length > 0;
         const dx = clampedX - anchor.anchorX;
         if (!anchor.dirLocked && Math.abs(dx) >= 2) {
           const nextDir: -1 | 1 = dx >= 0 ? 1 : -1;
           anchor.dir = nextDir;
           anchor.dirLocked = true;
           lastConveyorDirRef.current = nextDir;
-          engine.setConveyorDir(anchor.firstLeft, anchor.firstTop, nextDir);
+          if (isFiltering) {
+            engine.setFilterDir(anchor.firstLeft, anchor.firstTop, nextDir);
+          } else {
+            engine.setConveyorDir(anchor.firstLeft, anchor.firstTop, nextDir);
+          }
         }
 
         const targetCol = Math.floor(clampedX / TILE_SIZE);
-        const targetRow = Math.floor(clampedY / TILE_SIZE);
+        const targetRow = Math.floor((clampedY - phaseY) / TILE_SIZE);
         if (targetCol !== anchor.lastCol || targetRow !== anchor.lastRow) {
           if (targetCol !== anchor.lastCol) {
             const dragDir: -1 | 1 = targetCol > anchor.lastCol ? 1 : -1;
@@ -729,22 +746,31 @@ export function SandCanvas({
             anchor.dirLocked = true;
             lastConveyorDirRef.current = dragDir;
             // Orient the starting tile if still on the same row as the stroke began
-            if (targetRow === Math.floor(anchor.firstTop / TILE_SIZE)) {
-              engine.setConveyorDir(anchor.lastCol * TILE_SIZE, anchor.lastRow * TILE_SIZE, dragDir);
+            if (targetRow === Math.floor((anchor.firstTop - phaseY) / TILE_SIZE)) {
+              if (isFiltering) {
+                engine.setFilterDir(anchor.lastCol * TILE_SIZE, anchor.lastRow * TILE_SIZE + phaseY, dragDir);
+              } else {
+                engine.setConveyorDir(anchor.lastCol * TILE_SIZE, anchor.lastRow * TILE_SIZE + phaseY, dragDir);
+              }
             }
           }
           walkGridLine(anchor.lastCol, anchor.lastRow, targetCol, targetRow, (col, row) => {
             if (col === anchor.lastCol && row === anchor.lastRow) return;
-            engine.placeConveyorTile(col * TILE_SIZE, row * TILE_SIZE, anchor.dir);
+            if (isFiltering) {
+              engine.placeFilterTile(col * TILE_SIZE, row * TILE_SIZE + phaseY, anchor.dir, filterMats);
+            } else {
+              engine.placeConveyorTile(col * TILE_SIZE, row * TILE_SIZE + phaseY, anchor.dir);
+            }
           });
           anchor.lastCol = targetCol;
           anchor.lastRow = targetRow;
         }
       } else if (activeTool === 'hopper' && p.tileAnchor) {
         const anchor = p.tileAnchor;
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const mode = propsRef.current.hopperMode;
         const targetCol = Math.floor(clampedX / TILE_SIZE);
-        const targetRow = Math.floor(clampedY / TILE_SIZE);
+        const targetRow = Math.floor((clampedY - phaseY) / TILE_SIZE);
         // Avanza celda a celda (sin diagonales): cada tramo apunta hacia el siguiente
         while (anchor.lastCol !== targetCol || anchor.lastRow !== targetRow) {
           const dc = targetCol - anchor.lastCol;
@@ -755,50 +781,20 @@ export function SandCanvas({
           const dir: HopperDirection = horizontal ? (dc > 0 ? 'right' : 'left') : dr > 0 ? 'down' : 'up';
           lastHopperDirRef.current = dir;
           propsRef.current.onHopperDirection(dir);
-          engine.setHopperOut(anchor.lastCol * TILE_SIZE, anchor.lastRow * TILE_SIZE, dir);
-          engine.placeHopperTile(col * TILE_SIZE, row * TILE_SIZE, dir, mode);
+          engine.setHopperOut(anchor.lastCol * TILE_SIZE, anchor.lastRow * TILE_SIZE + phaseY, dir);
+          engine.placeHopperTile(col * TILE_SIZE, row * TILE_SIZE + phaseY, dir, mode);
           anchor.lastCol = col;
           anchor.lastRow = row;
         }
       } else if ((activeTool === 'emitter' || activeTool === 'sink') && p.tileAnchor) {
         const anchor = p.tileAnchor;
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const mat = activeTool === 'sink' ? null : filterElementToMat(propsRef.current.emitterElement);
         const targetCol = Math.floor(clampedX / TILE_SIZE);
-        const targetRow = Math.floor(clampedY / TILE_SIZE);
+        const targetRow = Math.floor((clampedY - phaseY) / TILE_SIZE);
         if (targetCol !== anchor.lastCol || targetRow !== anchor.lastRow) {
           walkGridLine(anchor.lastCol, anchor.lastRow, targetCol, targetRow, (col, row) => {
-            engine.placeHoleTile(col * TILE_SIZE, row * TILE_SIZE, mat);
-          });
-          anchor.lastCol = targetCol;
-          anchor.lastRow = targetRow;
-        }
-      } else if (activeTool === 'filter' && p.tileAnchor) {
-        const anchor = p.tileAnchor;
-        const filterMats = propsRef.current.filterElements.map(filterElementToMat);
-        const dx = clampedX - anchor.anchorX;
-        if (!anchor.dirLocked && Math.abs(dx) >= 2) {
-          const nextDir: -1 | 1 = dx >= 0 ? 1 : -1;
-          anchor.dir = nextDir;
-          anchor.dirLocked = true;
-          lastFilterDirRef.current = nextDir;
-          engine.setFilterDir(anchor.firstLeft, anchor.firstTop, nextDir);
-        }
-
-        const targetCol = Math.floor(clampedX / TILE_SIZE);
-        const targetRow = Math.floor(clampedY / TILE_SIZE);
-        if (targetCol !== anchor.lastCol || targetRow !== anchor.lastRow) {
-          if (targetCol !== anchor.lastCol) {
-            const dragDir: -1 | 1 = targetCol > anchor.lastCol ? 1 : -1;
-            anchor.dir = dragDir;
-            anchor.dirLocked = true;
-            lastFilterDirRef.current = dragDir;
-            if (targetRow === Math.floor(anchor.firstTop / TILE_SIZE)) {
-              engine.setFilterDir(anchor.lastCol * TILE_SIZE, anchor.lastRow * TILE_SIZE, dragDir);
-            }
-          }
-          walkGridLine(anchor.lastCol, anchor.lastRow, targetCol, targetRow, (col, row) => {
-            if (col === anchor.lastCol && row === anchor.lastRow) return;
-            engine.placeFilterTile(col * TILE_SIZE, row * TILE_SIZE, anchor.dir, filterMats);
+            engine.placeHoleTile(col * TILE_SIZE, row * TILE_SIZE + phaseY, mat);
           });
           anchor.lastCol = targetCol;
           anchor.lastRow = targetRow;
@@ -861,6 +857,9 @@ export function SandCanvas({
       p.tileAnchor = null;
       p.vx = 0;
       p.vy = 0;
+      if (e && e.pointerType === 'touch') {
+        p.inside = false;
+      }
       propsRef.current.onStats(engine.getStats());
     };
 
@@ -888,6 +887,7 @@ export function SandCanvas({
     let lastTime = performance.now();
     let accumulator = 0;
     let lastStatsEmit = 0;
+    let lastHoverSent: HoverInfo | null = null;
     const FIXED_STEP = 1 / 60;
 
     const frame = (now: number) => {
@@ -905,8 +905,8 @@ export function SandCanvas({
       if (p.active && p.gridX !== null && p.gridY !== null) {
         const paintMat = toolToPaintMaterial(activeTool);
         if (paintMat !== null) {
-          const { left, top } = SandEngine.getSquareOrigin(p.gridX, p.gridY, size);
-          engine.paintMaterialSquare(paintMat, left, top, size);
+          const { left, top } = SandEngine.getSquareOrigin(p.gridX, p.gridY, TILE_SIZE);
+          engine.paintMaterialSquare(paintMat, left, top, TILE_SIZE);
         } else if (activeTool === 'hand') {
           engine.scoopSquare(p.gridX, p.gridY, size);
           engine.updateHeld(dt, p.vx, p.vy, size);
@@ -970,14 +970,20 @@ export function SandCanvas({
         const strokeScale = Math.min(scaleX, scaleY);
         let left = 0;
         let top = 0;
-        let drawSize = Math.max(1, Math.round(size));
+        let drawSize = TILE_SIZE;
 
-        if (activeTool === 'block' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'filter' || activeTool === 'emitter' || activeTool === 'sink' || activeTool === 'portal') {
-          const origin = SandEngine.getTileOrigin(p.gridX, p.gridY);
+        if (activeTool === 'block' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'emitter' || activeTool === 'sink' || activeTool === 'portal') {
+          const origin = SandEngine.getTileOrigin(p.gridX, p.gridY, engine.height);
           left = origin.left;
           top = origin.top;
           drawSize = TILE_SIZE;
+        } else if (activeTool === 'hand' || activeTool === 'eraser') {
+          drawSize = Math.max(1, Math.round(size));
+          const origin = SandEngine.getSquareOrigin(p.gridX, p.gridY, drawSize);
+          left = origin.left;
+          top = origin.top;
         } else {
+          drawSize = TILE_SIZE;
           const origin = SandEngine.getSquareOrigin(p.gridX, p.gridY, drawSize);
           left = origin.left;
           top = origin.top;
@@ -1031,10 +1037,17 @@ export function SandCanvas({
           displayCtx.strokeStyle = 'rgba(148, 88, 210, 0.9)';
           displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
-        } else if (activeTool === 'leaves' || activeTool === 'coal' || activeTool === 'acid' || activeTool === 'gas') {
+        } else if (activeTool === 'leaves' || activeTool === 'coal' || activeTool === 'compost' || activeTool === 'acid' || activeTool === 'gas') {
           displayCtx.fillStyle = FILTER_PREVIEW_COLOR[activeTool];
           displayCtx.fillRect(rx, ry, rw, rh);
-          displayCtx.strokeStyle = activeTool === 'leaves' ? 'rgba(130, 205, 100, 0.9)' : activeTool === 'coal' ? 'rgba(165, 165, 170, 0.9)' : 'rgba(200, 230, 80, 0.9)';
+          displayCtx.strokeStyle =
+            activeTool === 'leaves'
+              ? 'rgba(130, 205, 100, 0.9)'
+              : activeTool === 'coal'
+                ? 'rgba(165, 165, 170, 0.9)'
+                : activeTool === 'compost'
+                  ? 'rgba(72, 138, 62, 0.9)'
+                  : 'rgba(200, 230, 80, 0.9)';
           displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
         } else if (activeTool === 'mix') {
@@ -1055,13 +1068,22 @@ export function SandCanvas({
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
         } else if (activeTool === 'conveyor') {
-          displayCtx.fillStyle = 'rgba(239, 68, 68, 0.12)';
-          displayCtx.fillRect(rx, ry, rw, rh);
-          displayCtx.strokeStyle = p.active ? '#ef4444' : 'rgba(242, 236, 225, 0.9)';
-          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
-          displayCtx.strokeRect(rx, ry, rw, rh);
+          const activeFilters = propsRef.current.filterElements;
+          if (activeFilters.length > 0) {
+            displayCtx.fillStyle = FILTER_PREVIEW_COLOR[activeFilters[0]];
+            displayCtx.fillRect(rx, ry, rw, rh);
+            displayCtx.strokeStyle = p.active ? '#ef4444' : 'rgba(174, 180, 190, 0.92)';
+            displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.36);
+            displayCtx.strokeRect(rx, ry, rw, rh);
+          } else {
+            displayCtx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+            displayCtx.fillRect(rx, ry, rw, rh);
+            displayCtx.strokeStyle = p.active ? '#ef4444' : 'rgba(242, 236, 225, 0.9)';
+            displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
+            displayCtx.strokeRect(rx, ry, rw, rh);
+          }
 
-          // Tiny directional arrow chevron above the 5x5 conveyor reticle
+          // Tiny directional arrow chevron above the 5x5 conveyor/filter reticle
           const dir = p.active && p.tileAnchor ? p.tileAnchor.dir : lastConveyorDirRef.current;
           const cx = rx + rw / 2;
           const cy = ry - Math.max(6, strokeScale * 1.8);
@@ -1074,7 +1096,15 @@ export function SandCanvas({
           displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.4);
           displayCtx.stroke();
         } else if (activeTool === 'hopper') {
-          displayCtx.strokeStyle = p.active ? '#c9cfd8' : 'rgba(176, 182, 192, 0.92)';
+          const mode = propsRef.current.hopperMode;
+          const activeColor = mode === 'liquid' ? '#4da3ff' : mode === 'gas' ? '#9fd62a' : '#c9cfd8';
+          const idleColor =
+            mode === 'liquid'
+              ? 'rgba(77, 163, 255, 0.92)'
+              : mode === 'gas'
+                ? 'rgba(159, 214, 42, 0.92)'
+                : 'rgba(176, 182, 192, 0.92)';
+          displayCtx.strokeStyle = p.active ? activeColor : idleColor;
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.36);
           displayCtx.strokeRect(rx, ry, rw, rh);
 
@@ -1108,7 +1138,7 @@ export function SandCanvas({
             displayCtx.lineTo(cx + arm * 0.5, cy);
             displayCtx.lineTo(cx - arm * 0.45, cy + arm * 0.75);
           }
-          displayCtx.strokeStyle = '#c9cfd8';
+          displayCtx.strokeStyle = activeColor;
           displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.38);
           displayCtx.stroke();
         } else if (activeTool === 'portal') {
@@ -1130,25 +1160,6 @@ export function SandCanvas({
           displayCtx.strokeStyle = 'rgba(242, 242, 240, 0.92)';
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.36);
           displayCtx.strokeRect(rx, ry, rw, rh);
-        } else if (activeTool === 'filter') {
-          displayCtx.fillStyle = FILTER_PREVIEW_COLOR[propsRef.current.filterElements[0]];
-          displayCtx.fillRect(rx, ry, rw, rh);
-          displayCtx.strokeStyle = p.active ? '#ef4444' : 'rgba(174, 180, 190, 0.92)';
-          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.36);
-          displayCtx.strokeRect(rx, ry, rw, rh);
-
-          // Tiny red directional chevron above the 5x5 filter reticle
-          const dir = p.active && p.tileAnchor ? p.tileAnchor.dir : lastFilterDirRef.current;
-          const cx = rx + rw / 2;
-          const cy = ry - Math.max(6, strokeScale * 1.8);
-          const arm = Math.max(3.5, strokeScale * 1.1);
-          displayCtx.beginPath();
-          displayCtx.moveTo(cx - dir * arm * 0.5, cy - arm * 0.8);
-          displayCtx.lineTo(cx + dir * arm * 0.6, cy);
-          displayCtx.lineTo(cx - dir * arm * 0.5, cy + arm * 0.8);
-          displayCtx.strokeStyle = '#ef4444';
-          displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.4);
-          displayCtx.stroke();
         } else if (activeTool === 'hand') {
           const heldCount = engine.getHeldCount();
           const cap = engine.getHandCapacity(drawSize);
@@ -1193,6 +1204,27 @@ export function SandCanvas({
       if (now - lastStatsEmit > 90) {
         lastStatsEmit = now;
         propsRef.current.onStats(engine.getStats());
+
+        if (propsRef.current.showInfoBar) {
+          const nextHover =
+            (p.inside || p.active) && !pinchRef.current && p.gridX !== null && p.gridY !== null
+              ? engine.inspectCell(p.gridX, p.gridY)
+              : null;
+          const changed =
+            (nextHover === null) !== (lastHoverSent === null) ||
+            (nextHover !== null &&
+              lastHoverSent !== null &&
+              (nextHover.x !== lastHoverSent.x ||
+                nextHover.y !== lastHoverSent.y ||
+                nextHover.label !== lastHoverSent.label));
+          if (changed) {
+            lastHoverSent = nextHover;
+            propsRef.current.onHoverInfo(nextHover);
+          }
+        } else if (lastHoverSent !== null) {
+          lastHoverSent = null;
+          propsRef.current.onHoverInfo(null);
+        }
       }
 
       rafId = requestAnimationFrame(frame);
