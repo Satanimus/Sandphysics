@@ -43,6 +43,8 @@ interface TileDragAnchor {
   lastRow: number;
   dir: -1 | 1;
   dirLocked: boolean;
+  /** Eje del trazo: la otra coordenada queda fija hasta desviarse a propósito */
+  axis?: 'h' | 'v';
 }
 
 interface PointerState {
@@ -734,8 +736,8 @@ export function SandCanvas({
       if (p.active && p.pointerId !== null && e.pointerId !== p.pointerId) return;
 
       const { gx, gy } = toGridCoords(e.clientX, e.clientY);
-      const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
-      const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+      let clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+      let clampedY = Math.max(0, Math.min(engine.height - 1, gy));
       const now = performance.now();
       const dtSec = Math.max(0.008, (now - p.lastMoveTime) / 1000);
 
@@ -757,6 +759,27 @@ export function SandCanvas({
       p.inside = inRect && gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
 
       if (!p.active) return;
+
+      // Bloques en serie: el temblor del mouse o del dedo no cambia de fila ni de columna
+      const lane = p.tileAnchor;
+      if (lane) {
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const centerX = lane.lastCol * TILE_SIZE + 2;
+        const centerY = lane.lastRow * TILE_SIZE + phaseY + 2;
+        const offX = Math.abs(clampedX - centerX);
+        const offY = Math.abs(clampedY - centerY);
+        // Para girar: 1,5 bloques y al menos 24 px de pantalla
+        const limit = Math.max(TILE_SIZE * 1.5, toGridCoords(e.clientX + 24, e.clientY).gx - gx);
+        if (!lane.axis) {
+          if (Math.max(offX, offY) >= limit) lane.axis = offX >= offY ? 'h' : 'v';
+        } else if (lane.axis === 'h' && offY >= limit) {
+          lane.axis = 'v';
+        } else if (lane.axis === 'v' && offX >= limit) {
+          lane.axis = 'h';
+        }
+        if (lane.axis !== 'v') clampedY = centerY;
+        if (lane.axis !== 'h') clampedX = centerX;
+      }
 
       const { tool: activeTool, toolSize: size } = propsRef.current;
       const paintMat = toolToPaintMaterial(activeTool);
