@@ -1,4 +1,5 @@
-import { TILE_SIZE, type HoverInfo, type HopperDirection, type HopperMode, type SimStats } from './types';
+import { MAX_OBJECT_SIZE, MIN_OBJECT_SIZE, TILE_SIZE, type HoverInfo, type HopperDirection, type HopperMode, type RigidObject, type SimStats } from './types';
+import type { EncodedFixedTile, EncodedTile, LevelData, LooseCount } from './levelCodec';
 
 export const GRID_SIZE = 160;
 export const EMPTY = 0;
@@ -112,7 +113,7 @@ export function isLooseMat(m: number): m is PaintableMat {
   );
 }
 
-/** Segundos de picota que aguanta cada terreno */
+/** Segundos de taladro que aguanta cada terreno */
 export const TERRAIN_LIFE: Record<PaintableMat, number> = {
   [STEAM]: 3,
   [GAS]: 3,
@@ -239,6 +240,17 @@ export interface PortalPair {
   a: PortalSide;
   b: PortalSide;
 }
+
+export type FixedTileSnapshot =
+  | { kind: 'empty'; tx: number; ty: number }
+  | { kind: 'block'; tx: number; ty: number }
+  | { kind: 'terrain'; tx: number; ty: number; mat: PaintableMat; hp: number }
+  | { kind: 'laser'; tx: number; ty: number; angle: number; on: boolean }
+  | { kind: 'conveyor'; tx: number; ty: number; dir: -1 | 1 }
+  | { kind: 'filter'; tx: number; ty: number; dir: -1 | 1; filterMats: PaintableMat[] }
+  | { kind: 'hopper'; tx: number; ty: number; dir: HopperDirection; out: HopperDirection; mode: HopperMode }
+  | { kind: 'hole'; tx: number; ty: number; mat: PaintableMat | null }
+  | { kind: 'portal'; tx: number; ty: number; side: 'a' | 'b'; partner: { tx: number; ty: number } | null };
 
 interface HeldGrain {
   mat: PaintableMat;
@@ -389,10 +401,108 @@ export class SandEngine {
   private seed = 1;
 
   private held: HeldGrain[] = [];
+  private rigidObjects: RigidObject[] = [];
+  private heldRigids: Array<{ id: number; ox: number; oy: number }> = [];
+  private rigidMask: Int32Array;
+  private nextRigidId = 1;
+  private lastRigidGravAngle = 0;
+  private rigidMaskDirty = false;
+  private rigidForceFullDisplace = false;
+  private rigidSampleCache = new Map<
+    number,
+    { perim: Array<[number, number]>; interior: Array<[number, number]> }
+  >();
+  private rigidGridCols = 0;
+  private rigidGridRows = 0;
+  private rigidCellHead = new Int32Array(0);
+  private rigidNodeNext = new Int32Array(256);
+  private rigidNodeObj = new Int32Array(256);
+  private rigidNodeCount = 0;
+  private rigidPairStamp = new Int32Array(64);
+  private rigidPairStampId = 1;
+  private activeRigidBuf: RigidObject[] = [];
+  private awakeIdxBuf: number[] = [];
+  private awakeFlagBuf = new Uint8Array(64);
+  private rCosBuf = new Float64Array(64);
+  private rSinBuf = new Float64Array(64);
+  private rExBuf = new Float64Array(64);
+  private rEyBuf = new Float64Array(64);
+  private rRadBuf = new Float64Array(64);
+  private rStartXBuf = new Float64Array(64);
+  private rStartYBuf = new Float64Array(64);
+  private rStartAngBuf = new Float64Array(64);
+  private rHadSupBuf = new Uint8Array(64);
+  private rDynBlkBuf = new Uint8Array(64);
+  private rPinnedBuf = new Uint8Array(64);
+  private rGroundedBuf = new Uint8Array(64);
+  private rTouchedBuf = new Uint8Array(64);
+  private satOverlap = 0;
+  private satNx = 0;
+  private satNy = 0;
+  private contactXBuf = new Float64Array(8);
+  private contactYBuf = new Float64Array(8);
+  private contactJnBuf = new Float64Array(8);
+  private contactJtBuf = new Float64Array(8);
+  private granJnBuf = new Float64Array(64);
+  private granJtBuf = new Float64Array(64);
+  private displaceStamp: Int32Array;
+  private displaceStampId = 1;
+  private displaceQueue: Int32Array;
+  private displaceDist: Uint8Array;
   private blockTiles = new Set<string>();
   private terrain = new Map<string, TerrainTile>();
   private debris: Debris[] = [];
   private terrainClock = 0;
+  private terrainLightingEnabled = true;
+  private terrainDepthBuf = new Uint8Array(0);
+  private terrainLavaBuf = new Uint8Array(0);
+  private terrainLightCols = 0;
+  private terrainLightRows = 0;
+  private terrainLightPhaseY = 0;
+  private terrainMask: Uint8Array;
+  private terrainVersion = 1;
+  private terrainMaskVersion = -1;
+
+  // Personaje principal: slime azul adaptable (base 10×10 px)
+  private slimeActive = false;
+  private slimeX = 0;
+  private slimeY = 0;
+  private slimeVx = 0;
+  private slimeVy = 0;
+  private slimeW = 10;
+  private slimeH = 10;
+  private slimeTargetX: number | null = null;
+  private slimeTargetY: number | null = null;
+  private static readonly SLIME_MINE_REACH = 12.2;
+  private static readonly SLIME_MINE_STOP_DIST = 11.4;
+  private slimeMineKey: string | null = null;
+  private slimeMineX = 0;
+  private slimeMineY = 0;
+  private slimeMiningNow = false;
+  private slimeMineRepathTimer = 0;
+  private slimeJumpCount = 0;
+  private slimeWasNearSurface = false;
+  private slimeLastJumpTime = -999;
+  private slimeGravVisualAngle = Math.PI * 0.5;
+  private slimeBaseAngle = Math.PI * 0.5;
+  private slimeSupX = 0;
+  private slimeSupY = 1;
+  private slimeHasSupport = false;
+  private slimeFacing: -1 | 1 = 1;
+  private slimeTime = 0;
+  private slimeSquash = 0;
+  private slimeGrounded = false;
+  private slimeDragging = false;
+  private slimePath: number[] = [];
+  private slimePathIdx = 0;
+  private slimePathTargetCell = -1;
+  private slimePathTerrainVer = -1;
+  private slimePathGravAngle = -999;
+  private slimeBfsQueue = new Int32Array(0);
+  private slimeBfsPrev = new Int32Array(0);
+  private slimeBfsStamp = new Int32Array(0);
+  private slimeBfsStampId = 1;
+
   private lasers = new Map<string, LaserTile>();
   private laserDots: LaserDot[] = [];
   private conveyors = new Map<string, ConveyorTile>();
@@ -467,6 +577,16 @@ export class SandEngine {
     this.updated = new Uint8Array(this.size);
     this.hopperMask = new Uint8Array(this.size);
     this.filterMask = new Uint32Array(this.size);
+    this.rigidMask = new Int32Array(this.size);
+    this.rigidGridCols = Math.ceil(this.width / 16);
+    this.rigidGridRows = Math.ceil(this.height / 16);
+    this.rigidCellHead = new Int32Array(this.rigidGridCols * this.rigidGridRows);
+    this.displaceStamp = new Int32Array(this.size);
+    this.displaceQueue = new Int32Array(this.size);
+    this.displaceDist = new Uint8Array(this.size);
+    this.terrainMask = new Uint8Array(this.size);
+    this.slimeX = Math.floor(this.width * 0.5) + 0.5;
+    this.slimeY = Math.max(12, Math.floor(this.height * 0.3));
 
     this.imageData = new ImageData(this.width, this.height);
     this.pixels = this.imageData.data;
@@ -642,6 +762,10 @@ export class SandEngine {
     this.updated = newUpdated;
     this.tickStamp = 1;
     this.held = [];
+    this.heldRigids = [];
+    this.rigidObjects = this.rigidObjects
+      .map((obj) => ({ ...obj, x: obj.x + offsetX, y: obj.y + offsetY, held: false, sleeping: false, sleepTimer: 0 }))
+      .filter((obj) => obj.x >= -obj.w && obj.x <= nw + obj.w && obj.y >= -obj.h && obj.y <= nh + obj.h);
 
     this.blockTiles = newBlockTiles;
     const newTerrain = new Map<string, TerrainTile>();
@@ -651,6 +775,18 @@ export class SandEngine {
       if (newBlockTiles.has(`${tx},${ty}`)) newTerrain.set(`${tx},${ty}`, { ...tile, tx, ty });
     }
     this.terrain = newTerrain;
+    this.terrainMask = new Uint8Array(newSize);
+    this.terrainVersion += 1;
+    this.slimeX = Math.max(3, Math.min(nw - 3, this.slimeX + offsetX));
+    this.slimeY = Math.max(5, Math.min(nh - 5, this.slimeY + offsetY));
+    this.slimePath = [];
+    this.slimePathTargetCell = -1;
+    this.slimeTargetX = null;
+    this.slimeTargetY = null;
+    this.slimeMineKey = null;
+    this.slimeMiningNow = false;
+    this.slimeJumpCount = 0;
+    this.slimeLastJumpTime = -999;
     const newLasers = new Map<string, LaserTile>();
     for (const tile of this.lasers.values()) {
       const tx = tile.tx + offsetX;
@@ -667,6 +803,17 @@ export class SandEngine {
     this.filters = newFilters;
     this.filterMask = new Uint32Array(newSize);
     this.rebuildFilterMask();
+    this.rigidMask = new Int32Array(newSize);
+    this.rigidGridCols = Math.ceil(nw / 16);
+    this.rigidGridRows = Math.ceil(nh / 16);
+    this.rigidCellHead = new Int32Array(this.rigidGridCols * this.rigidGridRows);
+    this.rigidMaskDirty = true;
+    this.rigidForceFullDisplace = true;
+    this.displaceStamp = new Int32Array(newSize);
+    this.displaceStampId = 1;
+    this.displaceQueue = new Int32Array(newSize);
+    this.displaceDist = new Uint8Array(newSize);
+    this.rebuildRigidMask();
     this.rebuildPortalMask();
     this.rebuildSinkMask();
     this.sandCount = sand;
@@ -743,8 +890,43 @@ export class SandEngine {
     this.fireLife.fill(0);
     this.updated.fill(0);
     this.held = [];
+    this.heldRigids = [];
+    this.rigidObjects = [];
+    this.rigidMask.fill(0);
+    this.rigidMaskDirty = false;
+    this.rigidForceFullDisplace = false;
+    this.displaceStamp.fill(0);
+    this.displaceStampId = 1;
+    this.nextRigidId = 1;
+    this.lastRigidGravAngle = this.gravityAngle;
     this.blockTiles.clear();
     this.terrain.clear();
+    this.terrainMask.fill(0);
+    this.terrainVersion += 1;
+    this.terrainMaskVersion = this.terrainVersion;
+    this.slimeX = Math.floor(this.width * 0.5) + 0.5;
+    this.slimeY = Math.max(12, Math.floor(this.height * 0.3));
+    this.slimeVx = 0;
+    this.slimeVy = 0;
+    this.slimeW = 10;
+    this.slimeH = 10;
+    this.slimeSquash = 0;
+    this.slimeTargetX = null;
+    this.slimeTargetY = null;
+    this.slimeMineKey = null;
+    this.slimeMiningNow = false;
+    this.slimeJumpCount = 0;
+    this.slimeWasNearSurface = false;
+    this.slimeLastJumpTime = -999;
+    this.slimeGravVisualAngle = Math.atan2(this.gravY, this.gravX);
+    this.slimeBaseAngle = this.slimeGravVisualAngle;
+    this.slimeSupX = this.gravX;
+    this.slimeSupY = this.gravY;
+    this.slimeHasSupport = false;
+    this.slimePath = [];
+    this.slimePathIdx = 0;
+    this.slimePathTargetCell = -1;
+    this.slimeGrounded = false;
     this.lasers.clear();
     this.laserDots = [];
     this.debris = [];
@@ -777,7 +959,16 @@ export class SandEngine {
   }
 
   getHeldCount(): number {
-    return this.held.length;
+    return this.held.length + this.heldRigids.length;
+  }
+
+  getHeldArea(): number {
+    let area = this.held.length;
+    for (const hr of this.heldRigids) {
+      const obj = this.rigidObjects.find((o) => o.id === hr.id);
+      if (obj) area += obj.w * obj.h;
+    }
+    return area;
   }
 
   getGravityAngle(): number {
@@ -871,6 +1062,18 @@ export class SandEngine {
     const y = Math.floor(rawY);
     if (x < 0 || x >= this.width || y < 0 || y >= this.height) return null;
     const i = y * this.width + x;
+    const rigidId = this.rigidMask[i];
+    if (rigidId !== 0) {
+      const obj = this.rigidObjects.find((o) => o.id === rigidId);
+      if (obj) {
+        return {
+          x,
+          y,
+          label: `Objeto (${obj.w}×${obj.h})`,
+          color: `rgb(${obj.r}, ${obj.g}, ${obj.b})`,
+        };
+      }
+    }
     const m = this.mat[i];
     const origin = SandEngine.getTileOrigin(x, y, this.height);
     const tileKey = `${origin.left},${origin.top}`;
@@ -1099,7 +1302,7 @@ export class SandEngine {
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const i = this.idx(x, y);
-        if (this.mat[i] !== EMPTY) continue;
+        if (this.mat[i] !== EMPTY || this.rigidMask[i] !== 0) continue;
         const fm = this.filterMask[i];
         if (fm !== 0 && !(fm & (1 << material))) continue;
 
@@ -1177,7 +1380,7 @@ export class SandEngine {
       this.rebuildFilterMask();
     }
     this.blockTiles.add(key);
-    this.terrain.delete(key);
+    if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
 
     let changed = 0;
@@ -1237,6 +1440,7 @@ export class SandEngine {
       }
     }
     this.terrain.set(key, { tx: left, ty: top, mat, hp: TERRAIN_LIFE[mat], mining: false, idle: 0 });
+    this.terrainVersion += 1;
   }
 
   placeLaserTile(rawX: number, rawY: number): void {
@@ -1387,19 +1591,30 @@ export class SandEngine {
     }
   }
 
-  /** Avanza picado, recuperación y esquirlas. (mineX, mineY) es la celda bajo la picota activa */
+  /** Avanza perforado, recuperación y esquirlas. (mineX, mineY) es la celda bajo el taladro activo */
   updateTerrain(dt: number, mineX: number | null, mineY: number | null): void {
     this.terrainClock += dt;
     this.updateLasers(dt);
     let target: string | null = null;
-    if (mineX !== null && mineY !== null) {
+    this.slimeMiningNow = false;
+    if (this.slimeActive) {
+      if (this.slimeMineKey !== null) {
+        const mineTile = this.terrain.get(this.slimeMineKey);
+        if (!mineTile) {
+          this.slimeMineKey = null;
+        } else if (this.canSlimeMineTileFrom(this.slimeX, this.slimeY, mineTile, SandEngine.SLIME_MINE_REACH)) {
+          target = this.slimeMineKey;
+          this.slimeMiningNow = true;
+        }
+      }
+    } else if (mineX !== null && mineY !== null) {
       const { left, top } = SandEngine.getTileOrigin(mineX, mineY, this.height);
       target = `${left},${top}`;
     }
 
     for (const [key, tile] of this.terrain) {
       const max = TERRAIN_LIFE[tile.mat];
-      // El daño de la picota y de cada láser se suma
+      // El daño del taladro y de cada láser se suma
       let power = key === target ? 1 : 0;
       for (const laser of this.lasers.values()) {
         if (laser.hitTime > 0 && laser.hitKey === key) power += 1;
@@ -1443,6 +1658,19 @@ export class SandEngine {
   /** El bloque desaparece y deja una partícula de su elemento por cada píxel */
   private breakTerrain(key: string, tile: TerrainTile): void {
     this.terrain.delete(key);
+    this.terrainVersion += 1;
+    if (this.slimeMineKey === key) {
+      // Al destruir el bloque, el slime se queda justo donde estaba
+      this.slimeMineKey = null;
+      this.slimeMiningNow = false;
+      this.slimeTargetX = null;
+      this.slimeTargetY = null;
+      this.slimePath = [];
+      this.slimePathIdx = 0;
+      this.slimePathTargetCell = -1;
+      this.slimeVx = 0;
+      this.slimeVy = 0;
+    }
     this.blockTiles.delete(key);
     for (let ly = 0; ly < TILE_SIZE; ly++) {
       for (let lx = 0; lx < TILE_SIZE; lx++) {
@@ -1453,6 +1681,1569 @@ export class SandEngine {
     }
     this.paintMaterialSquare(tile.mat, tile.tx, tile.ty, TILE_SIZE);
     this.spawnDebris(tile, 18);
+  }
+
+  setTerrainLighting(enabled: boolean): void {
+    this.terrainLightingEnabled = enabled;
+  }
+
+  private ensureTerrainMask(): void {
+    if (this.terrainMaskVersion === this.terrainVersion) return;
+    this.terrainMask.fill(0);
+    const W = this.width;
+    const H = this.height;
+    for (const tile of this.terrain.values()) {
+      const x0 = Math.max(0, tile.tx);
+      const x1 = Math.min(W - 1, tile.tx + TILE_SIZE - 1);
+      const y0 = Math.max(0, tile.ty);
+      const y1 = Math.min(H - 1, tile.ty + TILE_SIZE - 1);
+      for (let gy = y0; gy <= y1; gy++) {
+        const row = gy * W;
+        for (let gx = x0; gx <= x1; gx++) {
+          this.terrainMask[row + gx] = 1;
+        }
+      }
+    }
+    this.terrainMaskVersion = this.terrainVersion;
+  }
+
+  private hasTerrainAt(x: number, y: number): boolean {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    if (ix < 0 || ix >= this.width || iy < 0 || iy >= this.height) return false;
+    return this.terrainMask[iy * this.width + ix] !== 0;
+  }
+
+  private hasClearTerrainLine(x0: number, y0: number, x1: number, y1: number): boolean {
+    this.ensureTerrainMask();
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.5) return !this.hasTerrainAt(x1, y1);
+    const steps = Math.ceil(dist / 0.75);
+    const W = this.width;
+    const H = this.height;
+    const mask = this.terrainMask;
+    for (let k = 1; k < steps; k++) {
+      const t = k / steps;
+      const ix = Math.floor(x0 + dx * t);
+      const iy = Math.floor(y0 + dy * t);
+      if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
+      if (mask[iy * W + ix] !== 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Comprueba si desde (x0, y0) se puede minar el bloque: distancia dentro de maxDist,
+   * bloque iluminado al 100 % y sin ningún otro bloque de terreno intermedio.
+   */
+  private canSlimeMineTileFrom(x0: number, y0: number, tile: TerrainTile, maxDist = SandEngine.SLIME_MINE_REACH): boolean {
+    const x1 = tile.tx + TILE_SIZE * 0.5;
+    const y1 = tile.ty + TILE_SIZE * 0.5;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxDist) return false;
+
+    this.ensureTerrainLightGrid();
+    const cols = this.terrainLightCols;
+    const rows = this.terrainLightRows;
+    const phaseY = this.terrainLightPhaseY;
+    const tc = tile.tx / TILE_SIZE;
+    const tr = (tile.ty - phaseY) / TILE_SIZE + 1;
+    if (tc < 0 || tc >= cols || tr < 0 || tr >= rows) return false;
+    if (this.terrainDepthBuf[tr * cols + tc] !== 0) return false;
+
+    if (dist < 0.5) return true;
+    this.ensureTerrainMask();
+    const W = this.width;
+    const H = this.height;
+    const mask = this.terrainMask;
+    const xEnd = tile.tx + TILE_SIZE;
+    const yEnd = tile.ty + TILE_SIZE;
+    const steps = Math.ceil(dist / 0.75);
+    for (let k = 1; k < steps; k++) {
+      const t = k / steps;
+      const ix = Math.floor(x0 + dx * t);
+      const iy = Math.floor(y0 + dy * t);
+      if (ix >= tile.tx && ix < xEnd && iy >= tile.ty && iy < yEnd) return true;
+      if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
+      if (mask[iy * W + ix] !== 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Calcula el nivel de iluminación de cada bloque de terreno en grilla compacta:
+   * - 255: no es bloque de terreno
+   * - 0: exterior expuesto a espacio libre, partículas o lava (100 %)
+   * - 1: siguiente fila interior (50 %)
+   * - 2: interior profundo (oscuro)
+   */
+  private ensureTerrainLightGrid(): void {
+    const W = this.width;
+    const H = this.height;
+    const phaseY = ((H % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+    const cols = Math.ceil(W / TILE_SIZE);
+    const rows = Math.floor((H - 1 - phaseY) / TILE_SIZE) + 2;
+    const total = cols * rows;
+
+    this.terrainLightCols = cols;
+    this.terrainLightRows = rows;
+    this.terrainLightPhaseY = phaseY;
+
+    if (this.terrainDepthBuf.length < total) {
+      this.terrainDepthBuf = new Uint8Array(total);
+      this.terrainLavaBuf = new Uint8Array(total);
+    }
+    const depth = this.terrainDepthBuf;
+    const lava = this.terrainLavaBuf;
+    depth.fill(255, 0, total);
+    lava.fill(0, 0, total);
+
+    if (this.terrain.size === 0) return;
+
+    const tileCoords = (tx: number, ty: number) => ({
+      c: tx / TILE_SIZE,
+      r: (ty - phaseY) / TILE_SIZE + 1,
+    });
+
+    for (const tile of this.terrain.values()) {
+      const { c, r } = tileCoords(tile.tx, tile.ty);
+      if (c >= 0 && c < cols && r >= 0 && r < rows) {
+        depth[r * cols + c] = 2;
+      }
+    }
+
+    const isOpenNeighbor = (nc: number, nr: number): boolean => {
+      if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) return false;
+      const nCell = nr * cols + nc;
+      if (depth[nCell] !== 255) return false;
+      const ntx = nc * TILE_SIZE;
+      const nty = (nr - 1) * TILE_SIZE + phaseY;
+      if (ntx + TILE_SIZE <= 0 || ntx >= W || nty + TILE_SIZE <= 0 || nty >= H) return false;
+      const sx = ntx < 0 ? 0 : ntx + 2 < W ? ntx + 2 : W - 1;
+      const sy = nty < 0 ? 0 : nty + 2 < H ? nty + 2 : H - 1;
+      const m = this.mat[sy * W + sx];
+      return m !== BLOCK && m !== CONVEYOR;
+    };
+
+    const touchesLavaEdge = (tx: number, ty: number): boolean => {
+      const topY = ty - 1;
+      const botY = ty + TILE_SIZE;
+      const leftX = tx - 1;
+      const rightX = tx + TILE_SIZE;
+      for (let k = 0; k < TILE_SIZE; k++) {
+        const gx = tx + k;
+        if (gx >= 0 && gx < W) {
+          if (topY >= 0 && this.mat[topY * W + gx] === LAVA) return true;
+          if (botY < H && this.mat[botY * W + gx] === LAVA) return true;
+        }
+        const gy = ty + k;
+        if (gy >= 0 && gy < H) {
+          if (leftX >= 0 && this.mat[gy * W + leftX] === LAVA) return true;
+          if (rightX < W && this.mat[gy * W + rightX] === LAVA) return true;
+        }
+      }
+      return false;
+    };
+
+    for (const tile of this.terrain.values()) {
+      const { c, r } = tileCoords(tile.tx, tile.ty);
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      const cell = r * cols + c;
+      if (touchesLavaEdge(tile.tx, tile.ty)) {
+        lava[cell] = 1;
+        depth[cell] = 0;
+        continue;
+      }
+      if (
+        isOpenNeighbor(c - 1, r) ||
+        isOpenNeighbor(c + 1, r) ||
+        isOpenNeighbor(c, r - 1) ||
+        isOpenNeighbor(c, r + 1)
+      ) {
+        depth[cell] = 0;
+      }
+    }
+
+    for (const tile of this.terrain.values()) {
+      const { c, r } = tileCoords(tile.tx, tile.ty);
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      const cell = r * cols + c;
+      if (depth[cell] === 0) continue;
+      if (
+        (c > 0 && depth[cell - 1] === 0) ||
+        (c < cols - 1 && depth[cell + 1] === 0) ||
+        (r > 0 && depth[cell - cols] === 0) ||
+        (r < rows - 1 && depth[cell + cols] === 0)
+      ) {
+        depth[cell] = 1;
+      }
+    }
+  }
+
+  /**
+   * Con el slime activo, el taladro solo funciona sobre bloques de terreno iluminados al 100 %
+   * sin ningún bloque oscurecido (50 % u oscuro) entre el personaje y el bloque objetivo.
+   */
+  canMineTerrainAt(gx: number, gy: number): boolean {
+    if (!this.slimeActive) return true;
+    if (this.terrain.size === 0) return false;
+    const { left, top } = SandEngine.getTileOrigin(gx, gy, this.height);
+    const tile = this.terrain.get(`${left},${top}`);
+    if (!tile) return false;
+
+    this.ensureTerrainLightGrid();
+    const cols = this.terrainLightCols;
+    const rows = this.terrainLightRows;
+    const phaseY = this.terrainLightPhaseY;
+    const depth = this.terrainDepthBuf;
+
+    const tc = left / TILE_SIZE;
+    const tr = (top - phaseY) / TILE_SIZE + 1;
+    if (tc < 0 || tc >= cols || tr < 0 || tr >= rows) return false;
+    if (depth[tr * cols + tc] !== 0) return false;
+
+    const x0 = this.slimeX;
+    const y0 = this.slimeY;
+    const x1 = left + TILE_SIZE * 0.5;
+    const y1 = top + TILE_SIZE * 0.5;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) return true;
+
+    const steps = Math.ceil(dist / 0.8);
+    for (let k = 1; k < steps; k++) {
+      const t = k / steps;
+      const px = x0 + dx * t;
+      const py = y0 + dy * t;
+      const c = Math.floor(px / TILE_SIZE);
+      const r = Math.floor((py - phaseY) / TILE_SIZE) + 1;
+      if (c === tc && r === tr) break;
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      const d = depth[r * cols + c];
+      if (d !== 255 && d > 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Iluminación liviana por bloque de terreno (sin raycasting).
+   */
+  private renderTerrainLighting(): void {
+    if (!this.terrainLightingEnabled || this.terrain.size === 0) return;
+
+    const W = this.width;
+    const H = this.height;
+    const data = this.pixels;
+    this.ensureTerrainLightGrid();
+    const cols = this.terrainLightCols;
+    const rows = this.terrainLightRows;
+    const phaseY = this.terrainLightPhaseY;
+    const depth = this.terrainDepthBuf;
+    const lava = this.terrainLavaBuf;
+
+    const sr = 14;
+    const sg = 13;
+    const sb = 12;
+    for (const tile of this.terrain.values()) {
+      const c = tile.tx / TILE_SIZE;
+      const r = (tile.ty - phaseY) / TILE_SIZE + 1;
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      const cell = r * cols + c;
+      const d = depth[cell];
+      const warm = lava[cell] !== 0;
+      if (d === 0 && !warm) continue;
+
+      const x0 = Math.max(0, tile.tx);
+      const x1 = Math.min(W - 1, tile.tx + TILE_SIZE - 1);
+      const y0 = Math.max(0, tile.ty);
+      const y1 = Math.min(H - 1, tile.ty + TILE_SIZE - 1);
+
+      if (d === 0) {
+        for (let gy = y0; gy <= y1; gy++) {
+          const row = gy * W;
+          for (let gx = x0; gx <= x1; gx++) {
+            const p = (row + gx) * 4;
+            data[p] = clampByte(data[p] + 20);
+            data[p + 1] = clampByte(data[p + 1] + 8);
+            data[p + 2] = clampByte(data[p + 2] - 4);
+          }
+        }
+      } else if (d === 1) {
+        for (let gy = y0; gy <= y1; gy++) {
+          const row = gy * W;
+          for (let gx = x0; gx <= x1; gx++) {
+            const p = (row + gx) * 4;
+            data[p] = (data[p] + sr) >> 1;
+            data[p + 1] = (data[p + 1] + sg) >> 1;
+            data[p + 2] = (data[p + 2] + sb) >> 1;
+          }
+        }
+      } else {
+        for (let gy = y0; gy <= y1; gy++) {
+          const ly = gy - tile.ty;
+          const row = gy * W;
+          for (let gx = x0; gx <= x1; gx++) {
+            const lx = gx - tile.tx;
+            const bevel = ly === 0 || lx === 0 ? 3 : ly === TILE_SIZE - 1 || lx === TILE_SIZE - 1 ? -3 : 0;
+            const p = (row + gx) * 4;
+            data[p] = sr + bevel;
+            data[p + 1] = sg + bevel;
+            data[p + 2] = sb + bevel;
+          }
+        }
+      }
+    }
+  }
+
+  // ==================== Personaje Slime ====================
+
+  private static lerpAngle(from: number, to: number, t: number): number {
+    const diff = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+    return from + diff * t;
+  }
+
+  setSlimeActive(active: boolean): void {
+    if (this.slimeActive === active) return;
+    this.slimeActive = active;
+    this.slimeTargetX = null;
+    this.slimeTargetY = null;
+    this.slimeMineKey = null;
+    this.slimeMiningNow = false;
+    this.slimeJumpCount = 0;
+    this.slimeWasNearSurface = false;
+    this.slimeLastJumpTime = -999;
+    this.slimePath = [];
+    this.slimePathIdx = 0;
+    this.slimePathTargetCell = -1;
+    this.slimeVx = 0;
+    this.slimeVy = 0;
+    if (active) {
+      this.ensureTerrainMask();
+      this.resolveSlimeOutOfTerrain();
+    }
+  }
+
+  isSlimeActive(): boolean {
+    return this.slimeActive;
+  }
+
+  setSlimeDragging(dragging: boolean): void {
+    this.slimeDragging = dragging;
+  }
+
+  getSlimePos(): { x: number; y: number; w: number; h: number; targetX: number | null; targetY: number | null } {
+    return {
+      x: this.slimeX,
+      y: this.slimeY,
+      w: this.slimeW,
+      h: this.slimeH,
+      targetX: this.slimeTargetX,
+      targetY: this.slimeTargetY,
+    };
+  }
+
+  getSlimeMineTarget(): { tx: number; ty: number } | null {
+    if (!this.slimeActive || this.slimeMineKey === null) return null;
+    const tile = this.terrain.get(this.slimeMineKey);
+    return tile ? { tx: tile.tx, ty: tile.ty } : null;
+  }
+
+  clearSlimeMineTarget(): void {
+    this.slimeMineKey = null;
+    this.slimeMiningNow = false;
+  }
+
+  isPointOnSlime(gx: number, gy: number, pad = 2.5): boolean {
+    const hw = this.slimeW * 0.5 + pad;
+    const hh = this.slimeH * 0.5 + pad;
+    return Math.abs(gx - this.slimeX) <= hw && Math.abs(gy - this.slimeY) <= hh;
+  }
+
+  setSlimePosition(gx: number, gy: number): void {
+    this.slimeX = Math.max(2.5, Math.min(this.width - 2.5, gx));
+    this.slimeY = Math.max(2.5, Math.min(this.height - 2.5, gy));
+    this.slimeVx = 0;
+    this.slimeVy = 0;
+    this.slimeTargetX = null;
+    this.slimeTargetY = null;
+    this.slimeMineKey = null;
+    this.slimeMiningNow = false;
+    this.slimeJumpCount = 0;
+    this.slimeWasNearSurface = false;
+    this.slimeLastJumpTime = -999;
+    this.slimePath = [];
+    this.slimePathTargetCell = -1;
+  }
+
+  setSlimeTarget(gx: number, gy: number, preserveMine = false): void {
+    if (!this.slimeActive) return;
+    if (!preserveMine) {
+      this.slimeMineKey = null;
+      this.slimeMiningNow = false;
+    }
+    const tx = Math.max(2, Math.min(this.width - 2, gx));
+    const ty = Math.max(2, Math.min(this.height - 2, gy));
+    const isNewTarget =
+      this.slimeTargetX === null ||
+      this.slimeTargetY === null ||
+      Math.hypot(tx - this.slimeTargetX, ty - this.slimeTargetY) > 6;
+    if (isNewTarget) {
+      this.slimeJumpCount = 0;
+      this.slimeLastJumpTime = -999;
+    }
+    this.slimeTargetX = tx;
+    this.slimeTargetY = ty;
+    if (!preserveMine && Math.hypot(tx - this.slimeX, ty - this.slimeY) > 0.5) {
+      const tanX = -this.gravY;
+      const tanY = this.gravX;
+      this.slimeFacing = (tx - this.slimeX) * tanX + (ty - this.slimeY) * tanY >= 0 ? 1 : -1;
+    }
+    this.rebuildSlimePath();
+  }
+
+  /**
+   * Busca con BFS desde la posición actual del slime la primera celda alcanzable desde
+   * la cual ya puede minar el bloque objetivo (acercamiento mínimo, nunca se pasa de largo).
+   */
+  private assignNearestSlimeMinePath(tile: TerrainTile): boolean {
+    const W = this.width;
+    const H = this.height;
+    const phaseY = ((H % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+    const cols = Math.ceil(W / TILE_SIZE);
+    const rows = Math.floor((H - 1 - phaseY) / TILE_SIZE) + 2;
+    const total = cols * rows;
+
+    this.ensureTerrainMask();
+    this.ensureTerrainLightGrid();
+    const mask = this.terrainMask;
+
+    const toCell = (x: number, y: number) => {
+      const c = Math.max(0, Math.min(cols - 1, Math.floor(x / TILE_SIZE)));
+      const r = Math.max(0, Math.min(rows - 1, Math.floor((y - phaseY) / TILE_SIZE) + 1));
+      return r * cols + c;
+    };
+
+    const isWalkableCell = (cell: number): boolean => {
+      const r = (cell / cols) | 0;
+      const c = cell - r * cols;
+      const tx = c * TILE_SIZE;
+      const ty = (r - 1) * TILE_SIZE + phaseY;
+      if (tx + TILE_SIZE <= 0 || tx >= W || ty + TILE_SIZE <= 0 || ty >= H) return false;
+      const sx = tx < 0 ? 0 : tx + 2 < W ? tx + 2 : W - 1;
+      const sy = ty < 0 ? 0 : ty + 2 < H ? ty + 2 : H - 1;
+      return mask[sy * W + sx] === 0;
+    };
+
+    if (this.slimeBfsQueue.length < total) {
+      this.slimeBfsQueue = new Int32Array(total);
+      this.slimeBfsPrev = new Int32Array(total);
+      this.slimeBfsStamp = new Int32Array(total);
+    }
+
+    this.slimeBfsStampId += 1;
+    if (this.slimeBfsStampId > 0x70000000) {
+      this.slimeBfsStamp.fill(0);
+      this.slimeBfsStampId = 1;
+    }
+    const stamp = this.slimeBfsStampId;
+    const q = this.slimeBfsQueue;
+    const prev = this.slimeBfsPrev;
+    const vis = this.slimeBfsStamp;
+
+    const startCell = toCell(this.slimeX, this.slimeY);
+    const targetX = tile.tx + TILE_SIZE * 0.5;
+    const targetY = tile.ty + TILE_SIZE * 0.5;
+
+    let head = 0;
+    let tail = 0;
+    vis[startCell] = stamp;
+    prev[startCell] = -1;
+    q[tail++] = startCell;
+
+    let foundCell = -1;
+    let foundX = this.slimeX;
+    let foundY = this.slimeY;
+
+    while (head < tail) {
+      const cur = q[head++];
+      const r = (cur / cols) | 0;
+      const c = cur - r * cols;
+      const cx = Math.max(2, Math.min(W - 2, c * TILE_SIZE + TILE_SIZE * 0.5));
+      const cy = Math.max(2, Math.min(H - 2, (r - 1) * TILE_SIZE + phaseY + TILE_SIZE * 0.5));
+
+      if (
+        cur !== startCell &&
+        Math.hypot(cx - targetX, cy - targetY) <= SandEngine.SLIME_MINE_STOP_DIST &&
+        !this.slimeOverlapsTerrain(cx, cy, 1.95, 1.95) &&
+        this.canSlimeMineTileFrom(cx, cy, tile, SandEngine.SLIME_MINE_STOP_DIST)
+      ) {
+        foundCell = cur;
+        foundX = cx;
+        foundY = cy;
+        break;
+      }
+
+      if (c > 0) {
+        const n = cur - 1;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+      if (c < cols - 1) {
+        const n = cur + 1;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+      if (r > 0) {
+        const n = cur - cols;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+      if (r < rows - 1) {
+        const n = cur + cols;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+    }
+
+    if (foundCell === -1) {
+      this.slimeTargetX = null;
+      this.slimeTargetY = null;
+      this.slimePath = [];
+      this.slimePathIdx = 0;
+      this.slimePathTargetCell = -1;
+      return false;
+    }
+
+    const rev: number[] = [];
+    let cur = foundCell;
+    while (cur !== -1 && cur !== startCell) {
+      rev.push(cur);
+      cur = prev[cur];
+    }
+    rev.reverse();
+
+    this.slimeTargetX = foundX;
+    this.slimeTargetY = foundY;
+    this.slimePath = rev;
+    this.slimePathIdx = 0;
+    this.slimePathTargetCell = foundCell;
+    this.slimePathTerrainVer = this.terrainVersion;
+    this.slimePathGravAngle = this.gravityAngle;
+    return true;
+  }
+
+  /**
+   * Con el taladro y el slime activo, verifica primero si ya puede minar el bloque desde su
+   * posición actual. Solo se acerca si es necesario y hasta la distancia mínima para picar.
+   */
+  setSlimeMineTarget(gx: number, gy: number, allowMoveToEmpty = true): void {
+    if (!this.slimeActive) return;
+    const { left, top } = SandEngine.getTileOrigin(gx, gy, this.height);
+    const key = `${left},${top}`;
+    const tile = this.terrain.get(key);
+    if (!tile) {
+      if (allowMoveToEmpty) this.setSlimeTarget(gx, gy, false);
+      return;
+    }
+
+    this.ensureTerrainLightGrid();
+    const cols = this.terrainLightCols;
+    const rows = this.terrainLightRows;
+    const tc = left / TILE_SIZE;
+    const tr = (top - this.terrainLightPhaseY) / TILE_SIZE + 1;
+    const isLit = tc >= 0 && tc < cols && tr >= 0 && tr < rows && this.terrainDepthBuf[tr * cols + tc] === 0;
+
+    if (!isLit) {
+      if (allowMoveToEmpty) this.setSlimeTarget(gx, gy, false);
+      return;
+    }
+
+    const mx = left + TILE_SIZE * 0.5;
+    const my = top + TILE_SIZE * 0.5;
+
+    // Si ya está minando este mismo bloque y sigue con ruta válida, no reiniciar
+    if (this.slimeMineKey === key) {
+      if (this.canSlimeMineTileFrom(this.slimeX, this.slimeY, tile, SandEngine.SLIME_MINE_REACH)) {
+        this.slimeTargetX = null;
+        this.slimeTargetY = null;
+        this.slimePath = [];
+        this.slimePathIdx = 0;
+        this.slimeFacing = mx >= this.slimeX ? 1 : -1;
+        return;
+      }
+      if (this.slimeTargetX !== null && this.slimeTargetY !== null) return;
+    }
+
+    const isSameMineKey = this.slimeMineKey === key;
+    this.slimeMineKey = key;
+    this.slimeMineX = mx;
+    this.slimeMineY = my;
+    {
+      const tanX = -this.gravY;
+      const tanY = this.gravX;
+      this.slimeFacing = (mx - this.slimeX) * tanX + (my - this.slimeY) * tanY >= 0 ? 1 : -1;
+    }
+    this.slimeMineRepathTimer = 0;
+    if (!isSameMineKey) {
+      this.slimeJumpCount = 0;
+      this.slimeLastJumpTime = -999;
+    }
+
+    // 1. Si ya puede minar el bloque desde donde está, NO moverse
+    if (this.canSlimeMineTileFrom(this.slimeX, this.slimeY, tile, SandEngine.SLIME_MINE_REACH)) {
+      this.slimeTargetX = null;
+      this.slimeTargetY = null;
+      this.slimePath = [];
+      this.slimePathIdx = 0;
+      this.slimePathTargetCell = -1;
+      this.slimeVx = 0;
+      this.slimeVy = 0;
+      return;
+    }
+
+    // 2. Solo si hace falta, ir al punto alcanzable más cercano en rango de minado
+    if (!this.assignNearestSlimeMinePath(tile)) {
+      this.slimeMineRepathTimer = 0.35;
+    }
+  }
+
+  /** Superficie caminable para el slime: terreno (sólido) + bloques fijos, cintas, filtros, tolvas y objetos rígidos (atravesables) */
+  private hasSlimeSurfaceAt(x: number, y: number): boolean {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    if (ix < 0 || ix >= this.width || iy < 0 || iy >= this.height) return false;
+    const i = iy * this.width + ix;
+    if (this.terrainMask[i] !== 0) return true;
+    const m = this.mat[i];
+    return m === BLOCK || m === CONVEYOR || this.hopperMask[i] !== 0 || this.filterMask[i] !== 0 || this.rigidMask[i] !== 0;
+  }
+
+  private slimeOverlapsSurface(cx: number, cy: number, hw: number, hh: number): boolean {
+    const W = this.width;
+    const H = this.height;
+    const x0 = Math.max(0, Math.floor(cx - hw));
+    const x1 = Math.min(W - 1, Math.floor(cx + hw));
+    const y0 = Math.max(0, Math.floor(cy - hh));
+    const y1 = Math.min(H - 1, Math.floor(cy + hh));
+    const tMask = this.terrainMask;
+    const mat = this.mat;
+    const hMask = this.hopperMask;
+    const fMask = this.filterMask;
+    const rMask = this.rigidMask;
+    for (let y = y0; y <= y1; y++) {
+      const row = y * W;
+      for (let x = x0; x <= x1; x++) {
+        const i = row + x;
+        if (tMask[i] !== 0) return true;
+        const m = mat[i];
+        if (m === BLOCK || m === CONVEYOR || hMask[i] !== 0 || fMask[i] !== 0 || rMask[i] !== 0) return true;
+      }
+    }
+    return false;
+  }
+
+  private slimeOverlapsTerrain(cx: number, cy: number, hw: number, hh: number): boolean {
+    const W = this.width;
+    const H = this.height;
+    const x0 = Math.max(0, Math.floor(cx - hw));
+    const x1 = Math.min(W - 1, Math.floor(cx + hw));
+    const y0 = Math.max(0, Math.floor(cy - hh));
+    const y1 = Math.min(H - 1, Math.floor(cy + hh));
+    const mask = this.terrainMask;
+    for (let y = y0; y <= y1; y++) {
+      const row = y * W;
+      for (let x = x0; x <= x1; x++) {
+        if (mask[row + x] !== 0) return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveSlimeOutOfTerrain(): void {
+    if (!this.slimeOverlapsTerrain(this.slimeX, this.slimeY, 1.9, 1.9)) return;
+    const baseX = this.slimeX;
+    const baseY = this.slimeY;
+    for (let r = 1; r <= 32; r++) {
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
+        const nx = Math.max(2.5, Math.min(this.width - 2.5, baseX + Math.cos(ang) * r));
+        const ny = Math.max(2.5, Math.min(this.height - 2.5, baseY + Math.sin(ang) * r));
+        if (!this.slimeOverlapsTerrain(nx, ny, 1.9, 1.9)) {
+          this.slimeX = nx;
+          this.slimeY = ny;
+          return;
+        }
+      }
+    }
+  }
+
+  private rebuildSlimePath(): void {
+    if (this.slimeTargetX === null || this.slimeTargetY === null) {
+      this.slimePath = [];
+      this.slimePathIdx = 0;
+      this.slimePathTargetCell = -1;
+      return;
+    }
+
+    const W = this.width;
+    const H = this.height;
+    const phaseY = ((H % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+    const cols = Math.ceil(W / TILE_SIZE);
+    const rows = Math.floor((H - 1 - phaseY) / TILE_SIZE) + 2;
+    const total = cols * rows;
+
+    this.ensureTerrainMask();
+    const mask = this.terrainMask;
+
+    const toCell = (x: number, y: number) => {
+      const c = Math.max(0, Math.min(cols - 1, Math.floor(x / TILE_SIZE)));
+      const r = Math.max(0, Math.min(rows - 1, Math.floor((y - phaseY) / TILE_SIZE) + 1));
+      return r * cols + c;
+    };
+
+    const isWalkableCell = (cell: number): boolean => {
+      const r = (cell / cols) | 0;
+      const c = cell - r * cols;
+      const tx = c * TILE_SIZE;
+      const ty = (r - 1) * TILE_SIZE + phaseY;
+      if (tx + TILE_SIZE <= 0 || tx >= W || ty + TILE_SIZE <= 0 || ty >= H) return false;
+      const sx = tx < 0 ? 0 : tx + 2 < W ? tx + 2 : W - 1;
+      const sy = ty < 0 ? 0 : ty + 2 < H ? ty + 2 : H - 1;
+      return mask[sy * W + sx] === 0;
+    };
+
+    const startCell = toCell(this.slimeX, this.slimeY);
+    const rawGoalCell = toCell(this.slimeTargetX, this.slimeTargetY);
+
+    if (
+      rawGoalCell === this.slimePathTargetCell &&
+      this.slimePathTerrainVer === this.terrainVersion &&
+      this.slimePathGravAngle === this.gravityAngle &&
+      this.slimePath.length > 0
+    ) {
+      return;
+    }
+
+    this.slimePathTargetCell = rawGoalCell;
+    this.slimePathTerrainVer = this.terrainVersion;
+    this.slimePathGravAngle = this.gravityAngle;
+
+    if (this.slimeBfsQueue.length < total) {
+      this.slimeBfsQueue = new Int32Array(total);
+      this.slimeBfsPrev = new Int32Array(total);
+      this.slimeBfsStamp = new Int32Array(total);
+    }
+
+    this.slimeBfsStampId += 1;
+    if (this.slimeBfsStampId > 0x70000000) {
+      this.slimeBfsStamp.fill(0);
+      this.slimeBfsStampId = 1;
+    }
+    const stamp = this.slimeBfsStampId;
+    const q = this.slimeBfsQueue;
+    const prev = this.slimeBfsPrev;
+    const vis = this.slimeBfsStamp;
+
+    const goalR = (rawGoalCell / cols) | 0;
+    const goalC = rawGoalCell - goalR * cols;
+    const goalWalkable = isWalkableCell(rawGoalCell);
+
+    let head = 0;
+    let tail = 0;
+    vis[startCell] = stamp;
+    prev[startCell] = -1;
+    q[tail++] = startCell;
+
+    let bestCell = startCell;
+    let bestDistSq = Infinity;
+    let found = false;
+
+    while (head < tail) {
+      const cur = q[head++];
+      const r = (cur / cols) | 0;
+      const c = cur - r * cols;
+      const dSq = (c - goalC) * (c - goalC) + (r - goalR) * (r - goalR);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestCell = cur;
+      }
+      if (cur === rawGoalCell || (!goalWalkable && dSq <= 1)) {
+        bestCell = cur;
+        found = true;
+        break;
+      }
+
+      if (c > 0) {
+        const n = cur - 1;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+      if (c < cols - 1) {
+        const n = cur + 1;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+      if (r > 0) {
+        const n = cur - cols;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+      if (r < rows - 1) {
+        const n = cur + cols;
+        if (vis[n] !== stamp && isWalkableCell(n)) {
+          vis[n] = stamp;
+          prev[n] = cur;
+          q[tail++] = n;
+        }
+      }
+    }
+
+    if (!found && bestCell === startCell) {
+      this.slimePath = [];
+      this.slimePathIdx = 0;
+      return;
+    }
+
+    const rev: number[] = [];
+    let cur = bestCell;
+    while (cur !== -1 && cur !== startCell) {
+      rev.push(cur);
+      cur = prev[cur];
+    }
+    rev.reverse();
+    this.slimePath = rev;
+    this.slimePathIdx = 0;
+  }
+
+  private moveSlimeAxis(
+    dx: number,
+    dy: number,
+    collHalfW: number,
+    collHalfH: number,
+    allowPassPlatforms = false
+  ): boolean {
+    const W = this.width;
+    const H = this.height;
+    const gnx = this.gravX;
+    const gny = this.gravY;
+    let blocked = false;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 1.2));
+    const sx = dx / steps;
+    const sy = dy / steps;
+
+    for (let k = 0; k < steps; k++) {
+      if (sx !== 0) {
+        const nx = Math.max(collHalfW, Math.min(W - collHalfW, this.slimeX + sx));
+        const hitPlatformX =
+          !allowPassPlatforms &&
+          sx * gnx > 0.001 &&
+          !this.slimeOverlapsSurface(this.slimeX, this.slimeY, collHalfW, collHalfH) &&
+          this.slimeOverlapsSurface(nx, this.slimeY, collHalfW, collHalfH);
+        if (nx !== this.slimeX + sx || this.slimeOverlapsTerrain(nx, this.slimeY, collHalfW, collHalfH) || hitPlatformX) {
+          blocked = true;
+        } else {
+          this.slimeX = nx;
+        }
+      }
+      if (sy !== 0) {
+        const ny = Math.max(collHalfH, Math.min(H - collHalfH, this.slimeY + sy));
+        const hitPlatformY =
+          !allowPassPlatforms &&
+          sy * gny > 0.001 &&
+          !this.slimeOverlapsSurface(this.slimeX, this.slimeY, collHalfW, collHalfH) &&
+          this.slimeOverlapsSurface(this.slimeX, ny, collHalfW, collHalfH);
+        if (ny !== this.slimeY + sy || this.slimeOverlapsTerrain(this.slimeX, ny, collHalfW, collHalfH) || hitPlatformY) {
+          blocked = true;
+        } else {
+          this.slimeY = ny;
+        }
+      }
+    }
+    return blocked;
+  }
+
+  private measureSlimeClearance(cx: number, cy: number, maxHalf: number, horiz: boolean): number {
+    let neg = 0;
+    let pos = 0;
+    const W = this.width;
+    const H = this.height;
+    for (let d = 1; d <= maxHalf; d++) {
+      const x = horiz ? cx - d : cx;
+      const y = horiz ? cy : cy - d;
+      if (x < 0 || y < 0 || this.hasTerrainAt(x, y)) break;
+      neg = d;
+    }
+    for (let d = 1; d <= maxHalf; d++) {
+      const x = horiz ? cx + d : cx;
+      const y = horiz ? cy : cy + d;
+      if (x >= W || y >= H || this.hasTerrainAt(x, y)) break;
+      pos = d;
+    }
+    return Math.max(3, neg + pos + 1);
+  }
+
+  updateSlime(dt: number): void {
+    this.slimeTime += dt;
+    this.slimeSquash *= Math.pow(0.06, dt);
+
+    const heldArea = this.getHeldArea();
+    const inflate = heldArea > 0 ? Math.min(10, Math.sqrt(heldArea) * 0.72) : 0;
+    const baseW = 10 + inflate;
+    const baseH = 10 + inflate * 0.85;
+
+    const targetGravAngle = Math.atan2(this.gravY, this.gravX);
+
+    if (!this.slimeActive) {
+      // En modo diseño conserva su forma base (10×10 con suave respiración) y gira con la gravedad
+      const breathe = Math.sin(this.slimeTime * 2.8) * 0.35;
+      this.slimeW += (10 + breathe - this.slimeW) * Math.min(1, dt * 10);
+      this.slimeH += (10 - breathe - this.slimeH) * Math.min(1, dt * 10);
+      this.slimeGravVisualAngle = SandEngine.lerpAngle(this.slimeGravVisualAngle, targetGravAngle, Math.min(1, dt * 11));
+      this.slimeBaseAngle = SandEngine.lerpAngle(this.slimeBaseAngle, targetGravAngle, Math.min(1, dt * 11));
+      this.slimeHasSupport = false;
+      return;
+    }
+
+    this.ensureTerrainMask();
+    this.resolveSlimeOutOfTerrain();
+
+    const W = this.width;
+    const H = this.height;
+    const phaseY = ((H % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+    const cols = Math.ceil(W / TILE_SIZE);
+    const gnx = this.gravX;
+    const gny = this.gravY;
+    const tanX = -gny;
+    const tanY = gnx;
+
+    // Radio de colisión compacto (4×4 px) para deslizarse limpio por túneles de 5×5
+    const collHW = 1.95;
+    const collHH = 1.95;
+
+    // Permitir atravesar bloques rígidos, cintas y tolvas cuando el destino está debajo (a favor de la gravedad)
+    const wantPassThrough =
+      this.slimeTargetX !== null &&
+      this.slimeTargetY !== null &&
+      (this.slimeTargetX - this.slimeX) * gnx + (this.slimeTargetY - this.slimeY) * gny > 3.5;
+    const insideNonTerrain =
+      !this.slimeOverlapsTerrain(this.slimeX, this.slimeY, collHW, collHH) &&
+      this.slimeOverlapsSurface(this.slimeX, this.slimeY, collHW, collHH);
+    const checkSupport = (ox: number, oy: number) =>
+      wantPassThrough || insideNonTerrain
+        ? this.slimeOverlapsTerrain(this.slimeX + ox, this.slimeY + oy, collHW, collHH)
+        : this.slimeOverlapsSurface(this.slimeX + ox, this.slimeY + oy, collHW, collHH);
+
+    const touchDown = this.slimeY >= H - collHH - 1.2 || checkSupport(0, 2.8);
+    const touchUp = this.slimeY <= collHH + 1.2 || checkSupport(0, -2.8);
+    const touchRight = this.slimeX >= W - collHW - 1.2 || checkSupport(2.8, 0);
+    const touchLeft = this.slimeX <= collHW + 1.2 || checkSupport(-2.8, 0);
+
+    // Determinar hacia qué bloque (piso, pared o techo) apunta la base recta del slime
+    let supX = gnx;
+    let supY = gny;
+    let hasSupport = false;
+    let bestSupDot = -Infinity;
+    const considerSupport = (dx: number, dy: number) => {
+      const d = dx * gnx + dy * gny;
+      if (d > bestSupDot) {
+        bestSupDot = d;
+        supX = dx;
+        supY = dy;
+        hasSupport = true;
+      }
+    };
+    if (touchDown) considerSupport(0, 1);
+    if (touchUp) considerSupport(0, -1);
+    if (touchRight) considerSupport(1, 0);
+    if (touchLeft) considerSupport(-1, 0);
+    this.slimeSupX = supX;
+    this.slimeSupY = supY;
+    this.slimeHasSupport = hasSupport;
+
+    const nearGround =
+      this.slimeY + gny * 2.4 >= H - collHH ||
+      this.slimeY + gny * 2.4 <= collHH ||
+      this.slimeX + gnx * 2.4 >= W - collHW ||
+      this.slimeX + gnx * 2.4 <= collHW ||
+      checkSupport(gnx * 1.6, gny * 1.6);
+
+    const nearSurface =
+      nearGround ||
+      touchDown ||
+      touchUp ||
+      touchRight ||
+      touchLeft ||
+      this.slimeOverlapsSurface(this.slimeX, this.slimeY, collHW + 0.6, collHH + 0.6);
+    const wasNearSurface = this.slimeWasNearSurface;
+    this.slimeWasNearSurface = nearSurface;
+
+    const wasGrounded = this.slimeGrounded;
+    this.slimeGrounded = nearGround;
+    if (!wasGrounded && nearGround && Math.hypot(this.slimeVx, this.slimeVy) > 30) {
+      this.slimeSquash = Math.min(2.6, Math.hypot(this.slimeVx, this.slimeVy) * 0.025);
+    }
+
+    // Recalcular ruta si el terreno o la gravedad cambiaron
+    if (
+      this.slimeTargetX !== null &&
+      this.slimeTargetY !== null &&
+      (this.slimePathTerrainVer !== this.terrainVersion || this.slimePathGravAngle !== this.gravityAngle)
+    ) {
+      this.rebuildSlimePath();
+    }
+
+    const moveSpeed = heldArea > 0 ? 48 : 64;
+    let wpX: number | null = null;
+    let wpY: number | null = null;
+
+    // Si hay bloque objetivo de taladro: frenar apenas entre en alcance y volver a buscar si se alejó
+    this.slimeMineRepathTimer = Math.max(0, this.slimeMineRepathTimer - dt);
+    let facingMineBlock = false;
+    if (this.slimeMineKey !== null) {
+      const mineTile = this.terrain.get(this.slimeMineKey);
+      if (!mineTile) {
+        this.slimeMineKey = null;
+        this.slimeMiningNow = false;
+      } else {
+        const inReach = this.canSlimeMineTileFrom(this.slimeX, this.slimeY, mineTile, SandEngine.SLIME_MINE_REACH);
+        if (inReach) {
+          this.slimeFacing = (this.slimeMineX - this.slimeX) * tanX + (this.slimeMineY - this.slimeY) * tanY >= 0 ? 1 : -1;
+          facingMineBlock = true;
+          const hadTarget = this.slimeTargetX !== null || this.slimeTargetY !== null;
+          if (hadTarget && this.canSlimeMineTileFrom(this.slimeX, this.slimeY, mineTile, SandEngine.SLIME_MINE_STOP_DIST)) {
+            // Entró en rango de minado: detenerse de inmediato para no pasarse de largo
+            this.slimeTargetX = null;
+            this.slimeTargetY = null;
+            this.slimePath = [];
+            this.slimePathIdx = 0;
+            this.slimePathTargetCell = -1;
+            this.slimeJumpCount = 0;
+            if (nearSurface) {
+              this.slimeVx = 0;
+              this.slimeVy = 0;
+            } else {
+              // Frenar impulso lateral en el aire para no seguir deslizándose
+              const gravComp = this.slimeVx * gnx + this.slimeVy * gny;
+              const tanComp = (this.slimeVx * tanX + this.slimeVy * tanY) * 0.2;
+              this.slimeVx = gnx * gravComp + tanX * tanComp;
+              this.slimeVy = gny * gravComp + tanY * tanComp;
+            }
+          }
+        } else if ((this.slimeTargetX === null || this.slimeTargetY === null) && this.slimeMineRepathTimer <= 0) {
+          // Si se cayó o se pasó de largo y perdió el alcance, volver a acercarse para minarlo
+          if (!this.assignNearestSlimeMinePath(mineTile)) {
+            this.slimeMineRepathTimer = 0.35;
+          } else {
+            this.slimeMineRepathTimer = 0.2;
+          }
+        }
+      }
+    }
+
+    if (this.slimeTargetX !== null && this.slimeTargetY !== null) {
+      // Avanzar por la ruta BFS de celdas 5×5
+      while (this.slimePathIdx < this.slimePath.length) {
+        const cell = this.slimePath[this.slimePathIdx];
+        const r = (cell / cols) | 0;
+        const c = cell - r * cols;
+        const cx = Math.max(collHW, Math.min(W - collHW, c * TILE_SIZE + TILE_SIZE * 0.5));
+        const cy = Math.max(collHH, Math.min(H - collHH, (r - 1) * TILE_SIZE + phaseY + TILE_SIZE * 0.5));
+        if (Math.hypot(cx - this.slimeX, cy - this.slimeY) < 2.8) {
+          this.slimePathIdx += 1;
+        } else {
+          wpX = cx;
+          wpY = cy;
+          break;
+        }
+      }
+
+      if (wpX === null && this.slimePathIdx >= this.slimePath.length) {
+        const distDirect = Math.hypot(this.slimeTargetX - this.slimeX, this.slimeTargetY - this.slimeY);
+        if (distDirect < 2.2) {
+          this.slimeTargetX = null;
+          this.slimeTargetY = null;
+          this.slimePath = [];
+          this.slimePathIdx = 0;
+          this.slimePathTargetCell = -1;
+          if (nearSurface) {
+            this.slimeVx = 0;
+            this.slimeVy = 0;
+          }
+        } else if (this.hasClearTerrainLine(this.slimeX, this.slimeY, this.slimeTargetX, this.slimeTargetY)) {
+          wpX = this.slimeTargetX;
+          wpY = this.slimeTargetY;
+        } else {
+          this.slimeTargetX = null;
+          this.slimeTargetY = null;
+          this.slimePath = [];
+          this.slimePathIdx = 0;
+          this.slimePathTargetCell = -1;
+          if (nearSurface) {
+            this.slimeVx = 0;
+            this.slimeVy = 0;
+          }
+        }
+      }
+    }
+
+    // Limitar a 3 saltos cuando no puede alcanzar un punto flotante o inalcanzable
+    if (wpX !== null && wpY !== null) {
+      const wpDotGrav = (wpX - this.slimeX) * gnx + (wpY - this.slimeY) * gny;
+      if (wasNearSurface && !nearSurface && wpDotGrav < -0.5) {
+        if (this.slimeTime - this.slimeLastJumpTime > 0.18) {
+          this.slimeJumpCount += 1;
+          this.slimeLastJumpTime = this.slimeTime;
+        }
+      }
+      const gaveUpOnLanding = nearSurface && !wasNearSurface && this.slimeJumpCount >= 3;
+      const gaveUpBeforeLaunch = nearSurface && wpDotGrav < -0.5 && this.slimeJumpCount >= 3;
+      if (gaveUpOnLanding || gaveUpBeforeLaunch) {
+        this.slimeTargetX = null;
+        this.slimeTargetY = null;
+        this.slimeMineKey = null;
+        this.slimeMiningNow = false;
+        this.slimePath = [];
+        this.slimePathIdx = 0;
+        this.slimePathTargetCell = -1;
+        this.slimeJumpCount = 0;
+        this.slimeVx = 0;
+        this.slimeVy = 0;
+        wpX = null;
+        wpY = null;
+      }
+    }
+
+    if (wpX !== null && wpY !== null) {
+      const dx = wpX - this.slimeX;
+      const dy = wpY - this.slimeY;
+      const dist = Math.hypot(dx, dy);
+      if (!facingMineBlock && dist > 0.4) {
+        this.slimeFacing = dx * tanX + dy * tanY >= 0 ? 1 : -1;
+      }
+      const nx = dist > 0.001 ? dx / dist : 0;
+      const ny = dist > 0.001 ? dy / dist : 0;
+      const onFinalLeg = this.slimePathIdx >= this.slimePath.length;
+      const goalDist =
+        this.slimeTargetX !== null && this.slimeTargetY !== null
+          ? Math.hypot(this.slimeTargetX - this.slimeX, this.slimeTargetY - this.slimeY)
+          : dist;
+      // Frenar suavemente al llegar a la plataforma o destino para no pasarse de largo
+      const arriveScale = onFinalLeg || goalDist < 12 ? Math.max(0.24, Math.min(1, goalDist / 12)) : 1;
+      const targetSpeed = moveSpeed * arriveScale;
+
+      if (nearSurface) {
+        // Adherido a suelo/pared/techo: trepar con control y fricción sin catapultarse en las esquinas
+        let vx = nx * targetSpeed;
+        let vy = ny * targetSpeed;
+        const gravComp = vx * gnx + vy * gny;
+        const tanComp = vx * tanX + vy * tanY;
+        const clampedGrav = gravComp < 0 ? Math.max(-42, gravComp) : gravComp;
+        vx = gnx * clampedGrav + tanX * tanComp;
+        vy = gny * clampedGrav + tanY * tanComp;
+        this.slimeVx = vx;
+        this.slimeVy = vy;
+      } else {
+        // En el aire: si acaba de despegar de la esquina de una pared/plataforma, frenar el salto hacia arriba
+        const desiredTan = (nx * tanX + ny * tanY) * targetSpeed * 0.72;
+        let curGrav = this.slimeVx * gnx + this.slimeVy * gny;
+        if (wasNearSurface && curGrav < -14) {
+          const targetDotGrav = (nx * gnx + ny * gny);
+          if (targetDotGrav >= -0.35 || goalDist < 14) curGrav = -14;
+        }
+        const nextGrav = Math.min(145, curGrav + 180 * dt);
+        this.slimeVx = gnx * nextGrav + tanX * desiredTan;
+        this.slimeVy = gny * nextGrav + tanY * desiredTan;
+      }
+    } else if (nearGround) {
+      // Alta fricción en el suelo para frenar de inmediato sin patinar
+      const damp = Math.pow(0.0001, dt);
+      this.slimeVx *= damp;
+      this.slimeVy *= damp;
+      if (Math.hypot(this.slimeVx, this.slimeVy) < 3.5) {
+        this.slimeVx = 0;
+        this.slimeVy = 0;
+      }
+    } else if (nearSurface) {
+      // Alta fricción viscosa contra paredes y techos: se agarra y apenas se desliza
+      const damp = Math.pow(0.0002, dt);
+      const curGrav = this.slimeVx * gnx + this.slimeVy * gny;
+      const curTan = (this.slimeVx * tanX + this.slimeVy * tanY) * damp;
+      const wallSlide = Math.min(10, Math.max(-10, curGrav * damp + 22 * dt));
+      this.slimeVx = gnx * wallSlide + tanX * curTan;
+      this.slimeVy = gny * wallSlide + tanY * curTan;
+      if (Math.abs(curTan) < 2) {
+        this.slimeVx = gnx * wallSlide;
+        this.slimeVy = gny * wallSlide;
+      }
+    } else {
+      // Caída libre con gravedad real del escenario
+      this.slimeVx = Math.max(-145, Math.min(145, this.slimeVx + gnx * 180 * dt));
+      this.slimeVy = Math.max(-145, Math.min(145, this.slimeVy + gny * 180 * dt));
+    }
+
+    const prevX = this.slimeX;
+    const prevY = this.slimeY;
+    const blocked = this.moveSlimeAxis(this.slimeVx * dt, this.slimeVy * dt, collHW, collHH, wantPassThrough);
+    if (blocked && wpX !== null && wpY !== null && Math.hypot(this.slimeX - prevX, this.slimeY - prevY) < 0.08 * dt * 60) {
+      // Pequeño empuje hacia el centro del waypoint para no atascarse en esquinas de 5×5
+      const stepX = wpX - this.slimeX;
+      const stepY = wpY - this.slimeY;
+      this.moveSlimeAxis(Math.sign(stepX) * 0.6, Math.sign(stepY) * 0.6, collHW, collHH, wantPassThrough);
+    }
+
+    // Rotar suavemente con la gravedad y orientar la base recta hacia el bloque de apoyo
+    const targetBaseAngle = Math.atan2(supY, supX);
+    this.slimeGravVisualAngle = SandEngine.lerpAngle(this.slimeGravVisualAngle, targetGravAngle, Math.min(1, dt * 11));
+    this.slimeBaseAngle = SandEngine.lerpAngle(this.slimeBaseAngle, targetBaseAngle, Math.min(1, dt * 14));
+
+    // Adaptar forma y tamaño al espacio disponible (aplastarse para pasar por túneles chicos)
+    const availW = this.measureSlimeClearance(this.slimeX, this.slimeY, 14, true);
+    const availH = this.measureSlimeClearance(this.slimeX, this.slimeY, 14, false);
+    const breathe = Math.sin(this.slimeTime * 3.4) * 0.35;
+    const moveStretch = Math.min(1.5, Math.hypot(this.slimeVx, this.slimeVy) * 0.015);
+
+    let targetW = baseW + breathe + this.slimeSquash;
+    let targetH = baseH - breathe - this.slimeSquash * 0.8 + (this.slimeGrounded ? 0 : moveStretch);
+
+    if (availH < targetH) {
+      targetH = Math.max(3.5, Math.min(targetH, availH - 0.1));
+      targetW = Math.min(availW, Math.max(targetW, Math.min(18, (baseW * baseH) / targetH * 0.5)));
+    }
+    if (availW < targetW) {
+      targetW = Math.max(3.5, Math.min(targetW, availW - 0.1));
+      targetH = Math.min(availH, Math.max(targetH, Math.min(18, (baseW * baseH) / targetW * 0.5)));
+    }
+
+    const lerp = Math.min(1, dt * 14);
+    this.slimeW += (targetW - this.slimeW) * lerp;
+    this.slimeH += (targetH - this.slimeH) * lerp;
+  }
+
+  private renderSlime(): void {
+    const W = this.width;
+    const H = this.height;
+    const data = this.pixels;
+
+    const hw = Math.max(1.8, this.slimeW * 0.5);
+    const hh = Math.max(1.8, this.slimeH * 0.5);
+
+    // Base local del cuerpo: bdx/bdy apunta hacia la base recta (piso, pared o techo)
+    const bdx = Math.cos(this.slimeBaseAngle);
+    const bdy = Math.sin(this.slimeBaseAngle);
+    const btx = Math.sin(this.slimeBaseAngle);
+    const bty = -Math.cos(this.slimeBaseAngle);
+
+    // Marco visual de gravedad: gdx/gdy apunta "abajo" y gtx/gty "derecha" horizontal
+    const gdx = Math.cos(this.slimeGravVisualAngle);
+    const gdy = Math.sin(this.slimeGravVisualAngle);
+    const gtx = Math.sin(this.slimeGravVisualAngle);
+    const gty = -Math.cos(this.slimeGravVisualAngle);
+
+    // Alinear la base recta al ras del bloque donde está afirmado (piso, pared o techo)
+    let cx = this.slimeX;
+    let cy = this.slimeY;
+    if (this.slimeActive && this.slimeHasSupport) {
+      const sx = this.slimeSupX;
+      const sy = this.slimeSupY;
+      let hitDist = 2.5;
+      for (let d = 1; d <= 5; d++) {
+        const px = this.slimeX + sx * d;
+        const py = this.slimeY + sy * d;
+        if (px < 0 || px >= W || py < 0 || py >= H || this.hasSlimeSurfaceAt(px, py)) {
+          hitDist = d;
+          break;
+        }
+      }
+      const shift = Math.max(-hh, Math.min(hh, hitDist - hh));
+      cx = this.slimeX + sx * shift;
+      cy = this.slimeY + sy * shift;
+    }
+
+    const maxR = Math.max(hw, hh) + 1.5;
+    const minX = Math.max(0, Math.floor(cx - maxR));
+    const maxX = Math.min(W - 1, Math.ceil(cx + maxR));
+    const minY = Math.max(0, Math.floor(cy - maxR));
+    const maxY = Math.min(H - 1, Math.ceil(cy + maxR));
+
+    const alphaScale = this.slimeActive ? 0.88 : this.slimeDragging ? 0.72 : 0.46;
+    const heldCount = this.slimeActive ? this.held.length : 0;
+
+    // 1. Dibujar cuerpo gelatinoso azul orientado con la base recta hacia el soporte
+    for (let gy = minY; gy <= maxY; gy++) {
+      const ry = gy + 0.5 - cy;
+      const row = gy * W;
+      for (let gx = minX; gx <= maxX; gx++) {
+        const rx = gx + 0.5 - cx;
+        const ny = (rx * bdx + ry * bdy) / hh; // -1 cúpula, +1 base recta hacia el bloque
+        const widthScale = ny > 0 ? 1.0 + ny * 0.14 : 1.0 - ny * ny * 0.12;
+        const nx = (rx * btx + ry * bty) / (hw * widthScale);
+        const d2 = nx * nx + ny * ny;
+        const flatBase = ny > 0.65 && Math.abs(nx) <= 0.92 && ny <= 1.02;
+        if (d2 > 1.02 && !flatBase) continue;
+
+        let r = 56;
+        let g = 152;
+        let b = 248;
+
+        // Iluminación superior izquierda relativa a la gravedad
+        const lhx = (rx * gtx + ry * gty) / Math.max(1, hw);
+        const lhy = (rx * gdx + ry * gdy) / Math.max(1, hh);
+        const isEdge = d2 > 0.62 || ny > 0.84;
+        const isHighlight = lhx < -0.15 && lhx > -0.68 && lhy < -0.1 && lhy > -0.72;
+        const isBottomShade = ny > 0.45;
+
+        if (!this.slimeActive) {
+          // Tono azulado más apagado en modo diseño
+          r = isEdge ? 42 : 76;
+          g = isEdge ? 72 : 122;
+          b = isEdge ? 108 : 168;
+        } else if (isEdge) {
+          r = 18;
+          g = 68;
+          b = 148;
+        } else if (isHighlight) {
+          r = 150;
+          g = 224;
+          b = 255;
+        } else if (isBottomShade) {
+          r = 32;
+          g = 112;
+          b = 212;
+        }
+
+        const p = (row + gx) * 4;
+        const a = isEdge ? Math.min(0.95, alphaScale + 0.08) : alphaScale;
+        const inv = 1 - a;
+        data[p] = clampByte(data[p] * inv + r * a);
+        data[p + 1] = clampByte(data[p + 1] * inv + g * a);
+        data[p + 2] = clampByte(data[p + 2] * inv + b * a);
+        data[p + 3] = 255;
+      }
+    }
+
+    // 2. Si lleva partículas absorbidas con la mano, mostrarlas dentro del slime con ligero tinte azul
+    if (heldCount > 0) {
+      const show = Math.min(heldCount, 90);
+      const stride = Math.max(1, heldCount / show);
+      const maxRx = Math.max(1, hw - 1.1);
+      const maxRy = Math.max(1, hh - 1.3);
+      for (let idx = 0; idx < show; idx++) {
+        const k = Math.min(heldCount - 1, Math.floor(idx * stride));
+        const g = this.held[k];
+        const ang = (idx * 2.39996 + this.slimeTime * 1.4) % (Math.PI * 2);
+        const rad = Math.sqrt((idx + 0.5) / show);
+        const lx = Math.cos(ang) * rad * maxRx;
+        const ly = Math.sin(ang) * rad * maxRy;
+        const px = Math.round(cx + lx * btx + ly * bdx);
+        const py = Math.round(cy + lx * bty + ly * bdy);
+        if (px < 0 || px >= W || py < 0 || py >= H) continue;
+        const p = (py * W + px) * 4;
+        data[p] = clampByte(g.r * 0.72 + 40 * 0.28);
+        data[p + 1] = clampByte(g.g * 0.72 + 135 * 0.28);
+        data[p + 2] = clampByte(g.b * 0.72 + 235 * 0.28);
+        data[p + 3] = 255;
+      }
+    }
+
+    // 3. Ojos siempre horizontales respecto a la gravedad actual (parpadeo suave cada ~3.6 s)
+    const blinking = (this.slimeTime % 3.6) > 3.47;
+    const eyeBaseX = cx - gdx * hh * 0.14;
+    const eyeBaseY = cy - gdy * hh * 0.14;
+    const eyeOff = Math.max(1.2, Math.round(hw * 0.42));
+    const look = this.slimeFacing;
+    const pupDx = Math.round(gdx);
+    const pupDy = Math.round(gdy);
+    for (const side of [-1, 1]) {
+      const horiz = side * eyeOff + look * 0.35;
+      const ex = Math.round(eyeBaseX + gtx * horiz);
+      const ey = Math.round(eyeBaseY + gty * horiz);
+      if (ex < 0 || ex >= W || ey < 0 || ey >= H) continue;
+      const p = (ey * W + ex) * 4;
+      if (blinking) {
+        data[p] = 14;
+        data[p + 1] = 36;
+        data[p + 2] = 84;
+      } else {
+        data[p] = this.slimeActive ? 245 : 210;
+        data[p + 1] = this.slimeActive ? 250 : 220;
+        data[p + 2] = this.slimeActive ? 255 : 235;
+        // Pupila oscura orientada hacia "abajo" según la gravedad
+        if (this.slimeH >= 7 && (pupDx !== 0 || pupDy !== 0)) {
+          const ppx = ex + pupDx;
+          const ppy = ey + pupDy;
+          if (ppx >= 0 && ppx < W && ppy >= 0 && ppy < H) {
+            const pp = (ppy * W + ppx) * 4;
+            data[pp] = 12;
+            data[pp + 1] = 26;
+            data[pp + 2] = 62;
+            data[pp + 3] = 255;
+          }
+        }
+      }
+      data[p + 3] = 255;
+    }
+
+    // 4. Taladro cónico giratorio estilo Big Daddy cuando está minando un bloque
+    if (this.slimeActive && this.slimeMiningNow && this.slimeMineKey !== null) {
+      const mineTile = this.terrain.get(this.slimeMineKey);
+      if (mineTile) this.renderSlimeDrill(cx, cy, hw, hh, mineTile);
+    }
+  }
+
+  /** Dibuja un taladro cónico metálico gris con helicoides giratorios apuntando al bloque minado */
+  private renderSlimeDrill(cx: number, cy: number, hw: number, hh: number, tile: TerrainTile): void {
+    const W = this.width;
+    const H = this.height;
+    const data = this.pixels;
+
+    const tx = tile.tx + TILE_SIZE * 0.5;
+    const ty = tile.ty + TILE_SIZE * 0.5;
+    const rawDx = tx - cx;
+    const rawDy = ty - cy;
+    const dist = Math.hypot(rawDx, rawDy);
+    if (dist < 0.5) return;
+
+    const ux = rawDx / dist;
+    const uy = rawDy / dist;
+    const vx = -uy;
+    const vy = ux;
+
+    // Intersección rayo–caja con el borde del bloque objetivo para apoyar la punta sobre la roca
+    let tMin = 0;
+    let tMax = dist;
+    if (Math.abs(ux) > 1e-5) {
+      const tx1 = (tile.tx - cx) / ux;
+      const tx2 = (tile.tx + TILE_SIZE - cx) / ux;
+      tMin = Math.max(tMin, Math.min(tx1, tx2));
+      tMax = Math.min(tMax, Math.max(tx1, tx2));
+    }
+    if (Math.abs(uy) > 1e-5) {
+      const ty1 = (tile.ty - cy) / uy;
+      const ty2 = (tile.ty + TILE_SIZE - cy) / uy;
+      tMin = Math.max(tMin, Math.min(ty1, ty2));
+      tMax = Math.min(tMax, Math.max(ty1, ty2));
+    }
+
+    const jitter = Math.sin(this.slimeTime * 68) * 0.4;
+    const edgeHit = tMax >= tMin ? tMin : Math.max(2, dist - TILE_SIZE * 0.5);
+    const tipDist = Math.max(4.5, edgeHit + 0.5 + jitter);
+
+    // Anclar la base del taladro en el costado del slime (garantizando silueta triangular legible)
+    const bodyEdge = Math.min(hw, hh) * 0.72;
+    const baseDist = Math.max(0.8, Math.min(bodyEdge, tipDist - 6.0));
+    const drillLen = Math.max(5.5, tipDist - baseDist);
+    const baseHalfW = 3.4;
+
+    const bx = cx + ux * baseDist;
+    const by = cy + uy * baseDist;
+    const tipX = bx + ux * drillLen;
+    const tipY = by + uy * drillLen;
+
+    const minX = Math.max(0, Math.floor(Math.min(bx, tipX) - baseHalfW - 2));
+    const maxX = Math.min(W - 1, Math.ceil(Math.max(bx, tipX) + baseHalfW + 2));
+    const minY = Math.max(0, Math.floor(Math.min(by, tipY) - baseHalfW - 2));
+    const maxY = Math.min(H - 1, Math.ceil(Math.max(by, tipY) + baseHalfW + 2));
+
+    const spinPhase = this.slimeTime * 28.0;
+
+    for (let gy = minY; gy <= maxY; gy++) {
+      const row = gy * W;
+      for (let gx = minX; gx <= maxX; gx++) {
+        const px = gx + 0.5 - bx;
+        const py = gy + 0.5 - by;
+        const s = px * ux + py * uy;
+        if (s < -0.7 || s > drillLen + 0.7) continue;
+
+        const w = px * vx + py * vy;
+        const t = Math.max(0, Math.min(1, s / drillLen));
+        const coneR = baseHalfW * (1 - t) + 0.35 * t;
+        const absW = Math.abs(w);
+        if (absW > coneR + 0.65) continue;
+
+        const isOutline = absW > coneR || s < 0.1 || s > drillLen + 0.15;
+        let r = 34;
+        let g = 38;
+        let b = 44;
+
+        if (!isOutline) {
+          const surf = coneR > 0.01 ? w / coneR : 0;
+          // Iluminación cilíndrica sutil sobre el cono metálico
+          const cyl = 0.74 + 0.26 * (1 - Math.abs(surf + 0.32));
+          let shade = 132 * cyl;
+
+          if (t < 0.16) {
+            // Collarín oscuro donde se monta el taladro
+            shade = 82 * cyl;
+            if (t > 0.1 && t < 0.15) shade += 28;
+          } else if (t > 0.88) {
+            // Punta brillante de acero
+            shade = 212 * cyl;
+          } else {
+            // Helicoides en espiral girando a lo largo del cono
+            const groove = Math.sin(t * 21.0 + surf * 2.4 - spinPhase);
+            if (groove > 0.4) {
+              shade += 56;
+            } else if (groove < -0.35) {
+              shade -= 58;
+            } else {
+              shade += groove * 18;
+            }
+          }
+
+          r = clampByte(shade - 2);
+          g = clampByte(shade);
+          b = clampByte(shade + 6);
+        }
+
+        const p = (row + gx) * 4;
+        data[p] = r;
+        data[p + 1] = g;
+        data[p + 2] = b;
+        data[p + 3] = 255;
+      }
+    }
+
+    // Chispas breves en la punta del taladro al perforar roca
+    const sparkTick = Math.floor(this.slimeTime * 24);
+    for (let k = 0; k < 2; k++) {
+      if ((sparkTick + k) % 3 === 0) continue;
+      const spread = Math.sin(this.slimeTime * 53 + k * 4.1) * 1.9;
+      const back = Math.abs(Math.cos(this.slimeTime * 47 + k * 2.7)) * 1.6;
+      const sx = Math.round(tipX - ux * back + vx * spread);
+      const sy = Math.round(tipY - uy * back + vy * spread);
+      if (sx < 0 || sx >= W || sy < 0 || sy >= H) continue;
+      const sp = (sy * W + sx) * 4;
+      data[sp] = 255;
+      data[sp + 1] = k === 0 ? 235 : 196;
+      data[sp + 2] = k === 0 ? 170 : 96;
+      data[sp + 3] = 255;
+    }
   }
 
   /** Grietas y temblor al picar, pulso del centro a la orilla al recuperar, y esquirlas */
@@ -1512,7 +3303,7 @@ export class SandEngine {
 
     const key = `${left},${top}`;
     this.blockTiles.delete(key);
-    this.terrain.delete(key);
+    if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     if (this.hoppers.delete(key)) {
       this.rebuildHopperMask();
@@ -1690,7 +3481,7 @@ export class SandEngine {
    * Returns true if particle `moverMat` can enter an EMPTY destination cell.
    */
   private canEnterEmpty(moverMat: number, dstIdx: number): boolean {
-    if (this.mat[dstIdx] !== EMPTY || this.isPortalFull(dstIdx)) return false;
+    if (this.mat[dstIdx] !== EMPTY || this.rigidMask[dstIdx] !== 0 || this.isPortalFull(dstIdx)) return false;
     const wall = this.hopperMask[dstIdx];
     if (
       wall >= 4 &&
@@ -1703,14 +3494,51 @@ export class SandEngine {
     return fm === 0 || (fm & (1 << moverMat)) !== 0;
   }
 
+  private isFixedBlock(idx: number): boolean {
+    const m = this.mat[idx];
+    return m === BLOCK || m === CONVEYOR;
+  }
+
   /**
-   * Returns true if swapping the occupants of `srcIdx` and `dstIdx` respects solid tiles
-   * and per-cell filter rules in both directions (prevents mismatched displacement into a filter).
+   * True when a 1-cell diagonal step squeezes through a corner where two fixed solid blocks meet.
+   * Only checks `BLOCK` and `CONVEYOR` so particle-particle and rigid-body interactions stay unchanged.
+   */
+  private isDiagonalWallPinch(srcIdx: number, dstIdx: number): boolean {
+    const diff = dstIdx - srcIdx;
+    const W = this.width;
+    if (diff === W + 1) {
+      return srcIdx % W < W - 1 && this.isFixedBlock(srcIdx + 1) && this.isFixedBlock(srcIdx + W);
+    }
+    if (diff === W - 1) {
+      return srcIdx % W > 0 && this.isFixedBlock(srcIdx - 1) && this.isFixedBlock(srcIdx + W);
+    }
+    if (diff === 1 - W) {
+      return srcIdx % W < W - 1 && this.isFixedBlock(srcIdx + 1) && this.isFixedBlock(srcIdx - W);
+    }
+    if (diff === -1 - W) {
+      return srcIdx % W > 0 && this.isFixedBlock(srcIdx - 1) && this.isFixedBlock(srcIdx - W);
+    }
+    return false;
+  }
+
+  private canEnterEmptyFrom(srcIdx: number, moverMat: number, dstIdx: number): boolean {
+    return this.canEnterEmpty(moverMat, dstIdx) && !this.isDiagonalWallPinch(srcIdx, dstIdx);
+  }
+
+  /**
+   * Returns true if swapping the occupants of `srcIdx` and `dstIdx` respects solid tiles,
+   * diagonal fixed-block corners, and per-cell filter rules in both directions.
    */
   private canSwapMove(srcIdx: number, dstIdx: number): boolean {
+    if (this.rigidMask[srcIdx] !== 0 || this.rigidMask[dstIdx] !== 0) {
+      return false;
+    }
     const srcMat = this.mat[srcIdx];
     const dstMat = this.mat[dstIdx];
     if (srcMat === BLOCK || srcMat === CONVEYOR || dstMat === BLOCK || dstMat === CONVEYOR) {
+      return false;
+    }
+    if (this.isDiagonalWallPinch(srcIdx, dstIdx)) {
       return false;
     }
     const fDst = this.filterMask[dstIdx];
@@ -1817,7 +3645,7 @@ export class SandEngine {
     const key = `${left},${top}`;
     const existing = this.hoppers.get(key);
     this.blockTiles.delete(key);
-    this.terrain.delete(key);
+    if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
     if (this.filters.delete(key)) {
@@ -1864,7 +3692,7 @@ export class SandEngine {
     const key = `${left},${top}`;
     const existing = this.filters.get(key);
     this.blockTiles.delete(key);
-    this.terrain.delete(key);
+    if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
     if (this.hoppers.delete(key)) {
@@ -2010,7 +3838,7 @@ export class SandEngine {
     for (let i = 0; i < this.size; i++) {
       const exit = this.portalMask[i] - 1;
       const m = this.mat[i];
-      if (exit < 0 || m === EMPTY || m === BLOCK || m === CONVEYOR || this.mat[exit] !== EMPTY) continue;
+      if (exit < 0 || m === EMPTY || m === BLOCK || m === CONVEYOR || this.mat[exit] !== EMPTY || this.rigidMask[exit] !== 0) continue;
       this.moveParticle(i, exit);
     }
   }
@@ -2089,7 +3917,7 @@ export class SandEngine {
       this.rebuildFilterMask();
     }
     this.blockTiles.delete(key);
-    this.terrain.delete(key);
+    if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
 
@@ -2118,6 +3946,420 @@ export class SandEngine {
     return removed;
   }
 
+  /** Indica si hay partículas de algún elemento dentro del cuadrante 5×5 */
+  hasLooseParticlesInTile(left: number, top: number): boolean {
+    if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) {
+      return false;
+    }
+    const minY = Math.max(0, top);
+    const maxY = Math.min(this.height - 1, top + TILE_SIZE - 1);
+    const minX = Math.max(0, left);
+    const maxX = Math.min(this.width - 1, left + TILE_SIZE - 1);
+    for (let gy = minY; gy <= maxY; gy++) {
+      for (let gx = minX; gx <= maxX; gx++) {
+        const m = this.mat[this.idx(gx, gy)];
+        if (m !== EMPTY && m !== BLOCK && m !== CONVEYOR) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Captura el estado estructural actual del cuadrante 5×5 (para deshacer) */
+  getFixedTileSnapshot(left: number, top: number): FixedTileSnapshot {
+    const key = `${left},${top}`;
+    const laser = this.lasers.get(key);
+    if (laser) {
+      return { kind: 'laser', tx: left, ty: top, angle: laser.angle, on: laser.on };
+    }
+    const terrain = this.terrain.get(key);
+    if (terrain) {
+      return { kind: 'terrain', tx: left, ty: top, mat: terrain.mat, hp: terrain.hp };
+    }
+    if (this.blockTiles.has(key)) {
+      return { kind: 'block', tx: left, ty: top };
+    }
+    const conveyor = this.conveyors.get(key);
+    if (conveyor) {
+      return { kind: 'conveyor', tx: left, ty: top, dir: conveyor.dir };
+    }
+    const filter = this.filters.get(key);
+    if (filter) {
+      return { kind: 'filter', tx: left, ty: top, dir: filter.dir, filterMats: [...filter.filterMats] };
+    }
+    const hopper = this.hoppers.get(key);
+    if (hopper) {
+      return { kind: 'hopper', tx: left, ty: top, dir: hopper.dir, out: hopper.out, mode: hopper.mode };
+    }
+    const hole = this.holes.get(key);
+    if (hole) {
+      return { kind: 'hole', tx: left, ty: top, mat: hole.mat };
+    }
+    const portalFound = this.findPortal(key);
+    if (portalFound) {
+      const otherSide = portalFound.side === 'a' ? portalFound.pair.b : portalFound.pair.a;
+      return {
+        kind: 'portal',
+        tx: left,
+        ty: top,
+        side: portalFound.side,
+        partner: otherSide ? { tx: otherSide.tx, ty: otherSide.ty } : null,
+      };
+    }
+    return { kind: 'empty', tx: left, ty: top };
+  }
+
+  /** Elimina cualquier bloque fijo del cuadrante 5×5 conservando las partículas sueltas */
+  clearFixedTilePreserveElements(tx: number, ty: number): void {
+    const key = `${tx},${ty}`;
+    const hadHole = this.holes.delete(key);
+    if (hadHole) {
+      this.rebuildSinkMask();
+    }
+    this.removePortal(key);
+    if (this.hoppers.delete(key)) {
+      this.rebuildHopperMask();
+    }
+    if (this.filters.delete(key)) {
+      this.rebuildFilterMask();
+    }
+    this.blockTiles.delete(key);
+    if (this.terrain.delete(key)) this.terrainVersion += 1;
+    this.lasers.delete(key);
+    this.conveyors.delete(key);
+
+    for (let ly = 0; ly < TILE_SIZE; ly++) {
+      const gy = ty + ly;
+      if (gy < 0 || gy >= this.height) continue;
+      for (let lx = 0; lx < TILE_SIZE; lx++) {
+        const gx = tx + lx;
+        if (gx < 0 || gx >= this.width) continue;
+        const i = this.idx(gx, gy);
+        const m = this.mat[i];
+        if (m === BLOCK || m === CONVEYOR) {
+          this.mat[i] = EMPTY;
+          this.vx[i] = 0;
+          this.vy[i] = 0;
+          this.remX[i] = 0;
+          this.remY[i] = 0;
+        }
+      }
+    }
+  }
+
+  /** Restaura el estado estructural guardado de un cuadrante 5×5 */
+  restoreFixedTileSnapshot(snap: FixedTileSnapshot): void {
+    if (snap.tx + TILE_SIZE <= 0 || snap.tx >= this.width || snap.ty + TILE_SIZE <= 0 || snap.ty >= this.height) {
+      return;
+    }
+    if (snap.kind === 'empty') {
+      this.clearFixedTilePreserveElements(snap.tx, snap.ty);
+      return;
+    }
+    if (snap.kind === 'block') {
+      this.placeBlockTile(snap.tx, snap.ty);
+      return;
+    }
+    if (snap.kind === 'terrain') {
+      this.clearFixedTilePreserveElements(snap.tx, snap.ty);
+      this.placeTerrainTile(snap.tx, snap.ty, snap.mat);
+      const t = this.terrain.get(`${snap.tx},${snap.ty}`);
+      if (t) t.hp = Math.min(TERRAIN_LIFE[snap.mat], Math.max(0.1, snap.hp));
+      return;
+    }
+    if (snap.kind === 'laser') {
+      this.clearFixedTilePreserveElements(snap.tx, snap.ty);
+      this.placeLaserTile(snap.tx, snap.ty);
+      const l = this.lasers.get(`${snap.tx},${snap.ty}`);
+      if (l) {
+        l.angle = snap.angle;
+        l.on = snap.on && !this.isLaserBlocked(l);
+      }
+      return;
+    }
+    if (snap.kind === 'conveyor') {
+      this.placeConveyorTile(snap.tx, snap.ty, snap.dir);
+      return;
+    }
+    if (snap.kind === 'filter') {
+      this.placeFilterTile(snap.tx, snap.ty, snap.dir, snap.filterMats);
+      return;
+    }
+    if (snap.kind === 'hopper') {
+      this.placeHopperTile(snap.tx, snap.ty, snap.dir, snap.mode);
+      const h = this.hoppers.get(`${snap.tx},${snap.ty}`);
+      if (h) {
+        h.out = snap.out;
+        this.rebuildHopperMask();
+      }
+      return;
+    }
+    if (snap.kind === 'hole') {
+      this.clearFixedTilePreserveElements(snap.tx, snap.ty);
+      this.placeHoleTile(snap.tx, snap.ty, snap.mat);
+      return;
+    }
+    if (snap.kind === 'portal') {
+      const key = `${snap.tx},${snap.ty}`;
+      if (this.findPortal(key)) return;
+      this.clearFixedTilePreserveElements(snap.tx, snap.ty);
+      const tile = { tx: snap.tx, ty: snap.ty };
+      const otherSide: 'a' | 'b' = snap.side === 'a' ? 'b' : 'a';
+      let targetPair: PortalPair | undefined;
+      if (snap.partner) {
+        targetPair = this.portals.find(
+          (p) =>
+            p[snap.side] === null &&
+            p[otherSide]?.tx === snap.partner!.tx &&
+            p[otherSide]?.ty === snap.partner!.ty
+        );
+      }
+      if (!targetPair) {
+        targetPair = this.portals.find((p) => p[snap.side] === null);
+      }
+      if (targetPair) {
+        targetPair[snap.side] = tile;
+      } else if (snap.side === 'a') {
+        this.portals.push({ a: tile, b: null });
+      } else {
+        this.portals.push({ a: null, b: tile });
+      }
+      this.rebuildPortalMask();
+    }
+  }
+
+  /** Exporta el estado actual en cuadrantes 5×5 (incluye partículas sueltas si existen) */
+  exportLevelData(): LevelData {
+    const cols = Math.ceil(this.width / TILE_SIZE);
+    const rows = Math.ceil(this.height / TILE_SIZE);
+    const portalIds = new Map<string, { side: 'a' | 'b'; pairId: number }>();
+    this.portals.forEach((pair, idx) => {
+      const pairId = idx + 1;
+      if (pair.a) portalIds.set(`${pair.a.tx},${pair.a.ty}`, { side: 'a', pairId });
+      if (pair.b) portalIds.set(`${pair.b.tx},${pair.b.ty}`, { side: 'b', pairId });
+    });
+
+    const tiles: EncodedTile[] = [];
+    for (let rowFromBottom = 0; rowFromBottom < rows; rowFromBottom++) {
+      const top = this.height - (rowFromBottom + 1) * TILE_SIZE;
+      for (let col = 0; col < cols; col++) {
+        const left = col * TILE_SIZE;
+        const key = `${left},${top}`;
+
+        let fixed: EncodedFixedTile | undefined;
+        const laser = this.lasers.get(key);
+        if (laser) {
+          fixed = {
+            kind: 'laser',
+            on: laser.on,
+            angleDeg: (laser.angle * 180) / Math.PI,
+          };
+        } else {
+          const terrain = this.terrain.get(key);
+          if (terrain) {
+            fixed = { kind: 'terrain', mat: terrain.mat };
+          } else if (this.blockTiles.has(key)) {
+            fixed = { kind: 'block' };
+          } else {
+            const conveyor = this.conveyors.get(key);
+            if (conveyor) {
+              fixed = { kind: 'conveyor', dir: conveyor.dir, filterMats: [] };
+            } else {
+              const filter = this.filters.get(key);
+              if (filter) {
+                fixed = {
+                  kind: 'conveyor',
+                  dir: filter.dir,
+                  filterMats: [...filter.filterMats],
+                };
+              } else {
+                const hopper = this.hoppers.get(key);
+                if (hopper) {
+                  fixed = {
+                    kind: 'hopper',
+                    mode: hopper.mode,
+                    dir: hopper.dir,
+                    out: hopper.out,
+                  };
+                } else {
+                  const hole = this.holes.get(key);
+                  if (hole) {
+                    fixed = { kind: 'hole', mat: hole.mat };
+                  } else {
+                    const pInfo = portalIds.get(key);
+                    if (pInfo) {
+                      fixed = { kind: 'portal', side: pInfo.side, pairId: pInfo.pairId };
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Contar partículas sueltas dentro del cuadrante 5×5
+        const isSolidFixed =
+          fixed?.kind === 'block' || fixed?.kind === 'terrain' || fixed?.kind === 'laser';
+        let fullMat: PaintableMat | undefined;
+        let loose: LooseCount[] | undefined;
+
+        if (!isSolidFixed) {
+          const minY = Math.max(0, top);
+          const maxY = Math.min(this.height - 1, top + TILE_SIZE - 1);
+          const minX = Math.max(0, left);
+          const maxX = Math.min(this.width - 1, left + TILE_SIZE - 1);
+          const counts = new Map<PaintableMat, number>();
+          let totalCells = 0;
+
+          for (let gy = minY; gy <= maxY; gy++) {
+            for (let gx = minX; gx <= maxX; gx++) {
+              totalCells++;
+              const m = this.mat[this.idx(gx, gy)];
+              if (isLooseMat(m)) {
+                counts.set(m, (counts.get(m) ?? 0) + 1);
+              }
+            }
+          }
+
+          if (counts.size === 1 && totalCells > 0) {
+            const [[onlyMat, onlyCount]] = counts.entries();
+            if (onlyCount >= totalCells) {
+              fullMat = onlyMat;
+            } else {
+              loose = [{ mat: onlyMat, count: onlyCount }];
+            }
+          } else if (counts.size > 0) {
+            loose = Array.from(counts.entries()).map(([mat, count]) => ({ mat, count }));
+          }
+        }
+
+        if (fixed || fullMat !== undefined || (loose && loose.length > 0)) {
+          const entry: EncodedTile = { col, rowFromBottom };
+          if (fixed) entry.fixed = fixed;
+          if (fullMat !== undefined) entry.fullMat = fullMat;
+          if (loose && loose.length > 0) entry.loose = loose;
+          tiles.push(entry);
+        }
+      }
+    }
+
+    return {
+      version: 1,
+      cols,
+      rows,
+      gravityAngle: this.gravityAngle,
+      tiles,
+    };
+  }
+
+  /** Carga una escena anclada en la esquina inferior izquierda */
+  importLevelData(data: LevelData): void {
+    this.reset();
+    if (Number.isFinite(data.gravityAngle)) {
+      this.setGravityAngle(data.gravityAngle);
+    }
+
+    const portalGroups = new Map<number, PortalPair>();
+
+    // Pasada 1: bloques fijos (la vida del terreno siempre inicia al máximo)
+    for (const tile of data.tiles) {
+      if (!tile.fixed) continue;
+      const left = tile.col * TILE_SIZE;
+      const top = this.height - (tile.rowFromBottom + 1) * TILE_SIZE;
+      if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) {
+        continue;
+      }
+
+      const f = tile.fixed;
+      if (f.kind === 'block') {
+        this.placeBlockTile(left, top);
+      } else if (f.kind === 'terrain') {
+        this.placeTerrainTile(left, top, f.mat);
+      } else if (f.kind === 'laser') {
+        this.placeLaserTile(left, top);
+        const l = this.lasers.get(`${left},${top}`);
+        if (l) {
+          l.angle = (f.angleDeg * Math.PI) / 180;
+          l.on = f.on && !this.isLaserBlocked(l);
+        }
+      } else if (f.kind === 'hopper') {
+        this.placeHopperTile(left, top, f.dir, f.mode);
+        const h = this.hoppers.get(`${left},${top}`);
+        if (h) h.out = f.out;
+      } else if (f.kind === 'conveyor') {
+        if (f.filterMats.length > 0) {
+          this.placeFilterTile(left, top, f.dir, f.filterMats);
+        } else {
+          this.placeConveyorTile(left, top, f.dir);
+        }
+      } else if (f.kind === 'hole') {
+        this.placeHoleTile(left, top, f.mat);
+      } else if (f.kind === 'portal') {
+        let pair = portalGroups.get(f.pairId);
+        if (!pair) {
+          pair = { a: null, b: null };
+          portalGroups.set(f.pairId, pair);
+        }
+        pair[f.side] = { tx: left, ty: top };
+      }
+    }
+
+    // Reconstruir parejas de portales en orden de pairId
+    const sortedPairIds = Array.from(portalGroups.keys()).sort((a, b) => a - b);
+    for (const id of sortedPairIds) {
+      const pair = portalGroups.get(id)!;
+      if (pair.a || pair.b) {
+        this.portals.push(pair);
+      }
+    }
+
+    this.rebuildHopperMask();
+    this.rebuildFilterMask();
+    this.rebuildPortalMask();
+    this.rebuildSinkMask();
+
+    // Pasada 2: cuadrantes llenos (A) y partículas sueltas aleatorias en su cuadrante (Z)
+    for (const tile of data.tiles) {
+      const left = tile.col * TILE_SIZE;
+      const top = this.height - (tile.rowFromBottom + 1) * TILE_SIZE;
+      if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) {
+        continue;
+      }
+
+      if (tile.fullMat !== undefined) {
+        this.paintMaterialSquare(tile.fullMat, left, top, TILE_SIZE);
+      } else if (tile.loose && tile.loose.length > 0) {
+        const minY = Math.max(0, top);
+        const maxY = Math.min(this.height - 1, top + TILE_SIZE - 1);
+        const minX = Math.max(0, left);
+        const maxX = Math.min(this.width - 1, left + TILE_SIZE - 1);
+        const emptyCells: Array<[number, number]> = [];
+        for (let gy = minY; gy <= maxY; gy++) {
+          for (let gx = minX; gx <= maxX; gx++) {
+            if (this.mat[this.idx(gx, gy)] === EMPTY) {
+              emptyCells.push([gx, gy]);
+            }
+          }
+        }
+        // Mezcla Fisher-Yates para repartirlas aleatoriamente dentro del cuadrante
+        for (let i = emptyCells.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = emptyCells[i];
+          emptyCells[i] = emptyCells[j];
+          emptyCells[j] = tmp;
+        }
+        let cursor = 0;
+        for (const item of tile.loose) {
+          for (let k = 0; k < item.count && cursor < emptyCells.length; k++) {
+            const [px, py] = emptyCells[cursor++];
+            this.paintMaterialSquare(item.mat, px, py, 1);
+          }
+        }
+      }
+    }
+  }
+
   eraseSquare(left: number, top: number, size: number): number {
     const s = Math.max(1, Math.round(size));
     const minX = Math.max(0, left);
@@ -2127,6 +4369,13 @@ export class SandEngine {
     if (minX > maxX || minY > maxY) return 0;
 
     let removed = 0;
+    if (this.rigidObjects.length > 0) {
+      if (this.eraseTargets.blocks || this.eraseTargets.elements) {
+        removed += this.eraseRigidInRect(minX, minY, maxX + 1, maxY + 1);
+      }
+      // Despertar objetos dormidos cercanos por si se borró su soporte
+      this.wakeRigidsInRect(minX - 6, minY - 6, maxX + 7, maxY + 7);
+    }
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const i = this.idx(x, y);
@@ -2180,9 +4429,6 @@ export class SandEngine {
    */
   scoopSquare(cx: number, cy: number, size: number): number {
     const s = Math.max(1, Math.round(size));
-    const capacity = this.getHandCapacity(s);
-    if (this.held.length >= capacity) return 0;
-
     const { left, top } = SandEngine.getSquareOrigin(cx, cy, s);
     const minX = Math.max(0, left);
     const maxX = Math.min(this.width - 1, left + s - 1);
@@ -2190,20 +4436,68 @@ export class SandEngine {
     const maxY = Math.min(this.height - 1, top + s - 1);
     if (minX > maxX || minY > maxY) return 0;
 
+    const capacity = this.getHandCapacity(s);
+    let usedArea = this.getHeldArea();
+    if (usedArea >= capacity) return 0;
+
+    const centerX = left + (s - 1) / 2;
+    const centerY = top + (s - 1) / 2;
+    let isEmptyHand = this.held.length === 0 && this.heldRigids.length === 0;
+    let grabbedRigids = 0;
+    if (this.rigidObjects.length > 0) {
+      const rigidCandidates: RigidObject[] = [];
+      for (const obj of this.rigidObjects) {
+        if (obj.held) continue;
+        if (!this.doesRigidOverlapRect(obj, left, top, left + s, top + s)) continue;
+        if (this.slimeActive && !this.hasClearTerrainLine(this.slimeX, this.slimeY, obj.x, obj.y)) continue;
+        rigidCandidates.push(obj);
+      }
+      if (rigidCandidates.length > 1) {
+        rigidCandidates.sort((a, b) => {
+          const da = (a.x - centerX) * (a.x - centerX) + (a.y - centerY) * (a.y - centerY);
+          const db = (b.x - centerX) * (b.x - centerX) + (b.y - centerY) * (b.y - centerY);
+          return da - db;
+        });
+      }
+      for (const obj of rigidCandidates) {
+        const objArea = obj.w * obj.h;
+        if (!isEmptyHand && usedArea + objArea > capacity) continue;
+        obj.held = true;
+        obj.sleeping = false;
+        obj.sleepTimer = 0;
+        obj.vx = 0;
+        obj.vy = 0;
+        obj.omega = 0;
+        this.heldRigids.push({ id: obj.id, ox: obj.x - centerX, oy: obj.y - centerY });
+        usedArea += objArea;
+        isEmptyHand = false;
+        grabbedRigids += 1;
+        if (usedArea >= capacity) break;
+      }
+      if (grabbedRigids > 0) {
+        this.wakeRigidsInRect(left - 6, top - 6, left + s + 6, top + s + 6);
+        this.rigidMaskDirty = true;
+        this.rebuildRigidMask();
+      }
+    }
+
+    const remaining = capacity - usedArea;
+    if (remaining <= 0) return grabbedRigids;
+
     const candidates: number[] = [];
+    const checkSlimeLos = this.slimeActive;
     for (let y = maxY; y >= minY; y--) {
       for (let x = minX; x <= maxX; x++) {
         const i = this.idx(x, y);
         const m = this.mat[i];
         if (isLooseMat(m)) {
+          if (checkSlimeLos && !this.hasClearTerrainLine(this.slimeX, this.slimeY, x + 0.5, y + 0.5)) continue;
           candidates.push(i);
         }
       }
     }
 
-    if (candidates.length === 0) return 0;
-
-    const remaining = capacity - this.held.length;
+    if (candidates.length === 0) return grabbedRigids;
     if (candidates.length > remaining) {
       for (let k = candidates.length - 1; k > 0; k--) {
         const j = (Math.random() * (k + 1)) | 0;
@@ -2214,8 +4508,6 @@ export class SandEngine {
     }
 
     const take = Math.min(remaining, candidates.length);
-    const centerX = left + (s - 1) / 2;
-    const centerY = top + (s - 1) / 2;
 
     for (let k = 0; k < take; k++) {
       const i = candidates[k];
@@ -2242,7 +4534,7 @@ export class SandEngine {
       this.addCount(m, -1);
     }
 
-    return take;
+    return take + grabbedRigids;
   }
 
   scoopLine(x0: number, y0: number, x1: number, y1: number, size: number): number {
@@ -2257,7 +4549,24 @@ export class SandEngine {
     return total;
   }
 
-  updateHeld(dt: number, pointerVx: number, pointerVy: number, size: number): void {
+  updateHeld(dt: number, pointerVx: number, pointerVy: number, size: number, cursorX?: number | null, cursorY?: number | null): void {
+    if (this.heldRigids.length > 0 && cursorX !== null && cursorX !== undefined && cursorY !== undefined && cursorY !== null) {
+      const s = Math.max(1, Math.round(size));
+      const { left, top } = SandEngine.getSquareOrigin(cursorX, cursorY, s);
+      const centerX = this.slimeActive ? this.slimeX : left + (s - 1) / 2;
+      const centerY = this.slimeActive ? this.slimeY : top + (s - 1) / 2;
+      for (const hr of this.heldRigids) {
+        const obj = this.rigidObjects.find((o) => o.id === hr.id);
+        if (!obj) continue;
+        const ox = this.slimeActive ? 0 : hr.ox;
+        const oy = this.slimeActive ? 0 : hr.oy;
+        obj.x = Math.max(obj.w * 0.25, Math.min(this.width - obj.w * 0.25, centerX + ox));
+        obj.y = Math.max(obj.h * 0.25, Math.min(this.height - obj.h * 0.25, centerY + oy));
+        obj.omega = Math.max(-0.18, Math.min(0.18, obj.omega * 0.85 - pointerVx * 0.0009));
+        obj.angle += obj.omega * Math.min(dt * 60, 2);
+      }
+    }
+
     const count = this.held.length;
     if (count === 0) return;
 
@@ -2396,16 +4705,43 @@ export class SandEngine {
   }
 
   dropHeld(cx: number, cy: number, releaseVx: number, releaseVy: number, size: number): number {
-    const count = this.held.length;
-    if (count === 0) return 0;
-
-    const gx = this.gravX;
-    const gy = this.gravY;
-    this.held.sort((a, b) => (b.ox * gx + b.oy * gy) - (a.ox * gx + a.oy * gy));
     const s = Math.max(1, Math.round(size));
     const { left, top } = SandEngine.getSquareOrigin(cx, cy, s);
-    const centerX = left + (s - 1) / 2;
-    const centerY = top + (s - 1) / 2;
+    // Con el slime activo, las partículas/objetos salen del propio slime para no atravesar terreno
+    const centerX = this.slimeActive ? this.slimeX : left + (s - 1) / 2;
+    const centerY = this.slimeActive ? this.slimeY : top + (s - 1) / 2;
+    const gx = this.gravX;
+    const gy = this.gravY;
+
+    let droppedRigids = 0;
+    if (this.heldRigids.length > 0) {
+      const throwVx = Math.max(-3.2, Math.min(3.2, releaseVx * 0.08 + gx * 0.2));
+      const throwVy = Math.max(-3.2, Math.min(3.2, releaseVy * 0.06 + gy * 0.2));
+      const throwOmega = Math.max(-0.22, Math.min(0.22, -releaseVx * 0.0025));
+      for (const hr of this.heldRigids) {
+        const obj = this.rigidObjects.find((o) => o.id === hr.id);
+        if (!obj) continue;
+        obj.held = false;
+        obj.sleeping = false;
+        obj.sleepTimer = 0;
+        obj.x = Math.max(obj.w * 0.5, Math.min(this.width - obj.w * 0.5, centerX + hr.ox));
+        obj.y = Math.max(obj.h * 0.5, Math.min(this.height - obj.h * 0.5, centerY + hr.oy));
+        obj.vx = throwVx;
+        obj.vy = throwVy;
+        obj.omega = throwOmega;
+        droppedRigids += 1;
+      }
+      this.heldRigids = [];
+      this.rigidMaskDirty = true;
+      this.rigidForceFullDisplace = true;
+      this.rebuildRigidMask();
+      this.displaceParticlesFromRigid(false);
+    }
+
+    const count = this.held.length;
+    if (count === 0) return droppedRigids;
+
+    this.held.sort((a, b) => (b.ox * gx + b.oy * gy) - (a.ox * gx + a.oy * gy));
 
     const baseVx = Math.max(-2.6, Math.min(2.6, releaseVx * 0.08 + gx * 0.35));
     const baseVy = Math.max(-2.6, Math.min(2.8, releaseVy * 0.06 + gy * 0.35));
@@ -2460,7 +4796,7 @@ export class SandEngine {
     }
 
     this.held = [];
-    return dropped;
+    return dropped + droppedRigids;
   }
 
   private findNearestEmpty(startX: number, startY: number, moverMat: PaintableMat): number {
@@ -3005,7 +5341,7 @@ export class SandEngine {
           if (dx < 0 || dx >= W) return false;
           const dIdx = nextRow + dx;
           const dm = this.mat[dIdx];
-          if (dm === EMPTY && this.canEnterEmpty(self, dIdx)) {
+          if (dm === EMPTY && this.canEnterEmptyFrom(ci, self, dIdx)) {
             this.swapCells(ci, dIdx);
             return true;
           }
@@ -3556,7 +5892,7 @@ export class SandEngine {
       if (
         d1x >= 0 &&
         d1x < W &&
-        (this.canEnterEmpty(WATER, nextRow + d1x) ||
+        (this.canEnterEmptyFrom(ci, WATER, nextRow + d1x) ||
           ((this.mat[nextRow + d1x] === OIL || this.mat[nextRow + d1x] === MIX || this.mat[nextRow + d1x] === LEAVES) &&
             this.canSwapMove(ci, nextRow + d1x) &&
             this.canWaterDisplace(ci, nextRow + d1x)))
@@ -3568,7 +5904,7 @@ export class SandEngine {
       if (
         d2x >= 0 &&
         d2x < W &&
-        (this.canEnterEmpty(WATER, nextRow + d2x) ||
+        (this.canEnterEmptyFrom(ci, WATER, nextRow + d2x) ||
           ((this.mat[nextRow + d2x] === OIL || this.mat[nextRow + d2x] === MIX || this.mat[nextRow + d2x] === LEAVES) &&
             this.canSwapMove(ci, nextRow + d2x) &&
             this.canWaterDisplace(ci, nextRow + d2x)))
@@ -3785,7 +6121,7 @@ export class SandEngine {
       const d2x = cx - pref;
       const nextRow = (cy + 1) * W;
 
-      if (d1x >= 0 && d1x < W && this.canEnterEmpty(LAVA, nextRow + d1x)) {
+      if (d1x >= 0 && d1x < W && this.canEnterEmptyFrom(ci, LAVA, nextRow + d1x)) {
         this.remX[ci] += 0.45;
         if (this.remX[ci] >= 1) {
           this.remX[ci] = 0;
@@ -3794,7 +6130,7 @@ export class SandEngine {
         }
         return;
       }
-      if (d2x >= 0 && d2x < W && this.canEnterEmpty(LAVA, nextRow + d2x)) {
+      if (d2x >= 0 && d2x < W && this.canEnterEmptyFrom(ci, LAVA, nextRow + d2x)) {
         this.waterDir[ci] = -pref;
         this.remX[ci] += 0.45;
         if (this.remX[ci] >= 1) {
@@ -4021,12 +6357,12 @@ export class SandEngine {
       const d2x = cx - pref;
       const nextRow = (cy + 1) * W;
 
-      if (d1x >= 0 && d1x < W && this.canEnterEmpty(OIL, nextRow + d1x)) {
+      if (d1x >= 0 && d1x < W && this.canEnterEmptyFrom(ci, OIL, nextRow + d1x)) {
         this.remX[ci] = 0;
         this.swapCells(ci, nextRow + d1x);
         return;
       }
-      if (d2x >= 0 && d2x < W && this.canEnterEmpty(OIL, nextRow + d2x)) {
+      if (d2x >= 0 && d2x < W && this.canEnterEmptyFrom(ci, OIL, nextRow + d2x)) {
         this.waterDir[ci] = -pref;
         this.remX[ci] = 0;
         this.swapCells(ci, nextRow + d2x);
@@ -4484,7 +6820,7 @@ export class SandEngine {
           const dx = cx + (k === 0 ? firstDir : -firstDir);
           if (dx < 0 || dx >= W) continue;
           const dIdx = nextRow + dx;
-          if (this.canEnterEmpty(MIX, dIdx)) {
+          if (this.canEnterEmptyFrom(ci, MIX, dIdx)) {
             this.swapCells(ci, dIdx);
             return;
           }
@@ -4544,7 +6880,7 @@ export class SandEngine {
     const px = x + pDx;
     const py = y + pDy;
     const pIdx = px >= 0 && px < W && py >= 0 && py < H ? py * W + px : -1;
-    const primaryEmpty = pIdx !== -1 && this.canEnterEmpty(MIX, pIdx);
+    const primaryEmpty = pIdx !== -1 && this.canEnterEmptyFrom(i, MIX, pIdx);
 
     if (pIdx !== -1 && this.mat[pIdx] === WATER) {
       this.vx[i] = 0;
@@ -4579,7 +6915,7 @@ export class SandEngine {
         const ny = res.cy + dy;
         if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
         const ni = ny * W + nx;
-        if (this.canEnterEmpty(MIX, ni)) {
+        if (this.canEnterEmptyFrom(res.ci, MIX, ni)) {
           this.swapCells(res.ci, ni);
           return;
         }
@@ -4685,7 +7021,7 @@ export class SandEngine {
       }
       const ni = ny * W + nx;
       const dm = this.mat[ni];
-      if (dm === EMPTY || dm === STEAM) {
+      if ((dm === EMPTY || dm === STEAM) && this.rigidMask[ni] === 0 && !this.isDiagonalWallPinch(ci, ni)) {
         this.swapCells(ci, ni);
         cx = nx;
         cy = ny;
@@ -5309,7 +7645,7 @@ export class SandEngine {
         if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
         const ni = ny * W + nx;
         const dm = this.mat[ni];
-        if (dm === EMPTY && this.canEnterEmpty(self, ni)) {
+        if (dm === EMPTY && this.canEnterEmptyFrom(res.ci, self, ni)) {
           this.swapCells(res.ci, ni);
           return;
         }
@@ -5384,7 +7720,7 @@ export class SandEngine {
     const pNx = cx + pDx;
     const pNy = cy + pDy;
     const primaryOpen =
-      pNx >= 0 && pNx < W && pNy >= 0 && pNy < H && this.canEnterEmpty(mat, pNy * W + pNx);
+      pNx >= 0 && pNx < W && pNy >= 0 && pNy < H && this.canEnterEmptyFrom(ci, mat, pNy * W + pNx);
 
     // 1. Free fall along exact continuous gravity vector
     if (primaryOpen) {
@@ -5433,7 +7769,7 @@ export class SandEngine {
       const ni = ny * W + nx;
       const waterUnderFloat =
         mat === WATER && (this.mat[ni] === OIL || this.mat[ni] === MIX || this.mat[ni] === LEAVES) && this.canSwapMove(ci, ni) && this.canWaterDisplace(ci, ni);
-      if (this.canEnterEmpty(mat, ni) || waterUnderFloat) {
+      if (this.canEnterEmptyFrom(ci, mat, ni) || waterUnderFloat) {
         if (slideRate >= 0.99 || waterUnderFloat) {
           this.remX[ci] = 0;
           this.swapCells(ci, ni);
@@ -5464,8 +7800,8 @@ export class SandEngine {
 
     const leftAdj = tanStep(-1);
     const rightAdj = tanStep(1);
-    const adjLeftOpen = leftAdj !== null && this.canEnterEmpty(mat, leftAdj.idx);
-    const adjRightOpen = rightAdj !== null && this.canEnterEmpty(mat, rightAdj.idx);
+    const adjLeftOpen = leftAdj !== null && this.canEnterEmptyFrom(ci, mat, leftAdj.idx);
+    const adjRightOpen = rightAdj !== null && this.canEnterEmptyFrom(ci, mat, rightAdj.idx);
 
     if (buried && !adjLeftOpen && !adjRightOpen) {
       this.remX[ci] = 0;
@@ -5487,10 +7823,12 @@ export class SandEngine {
         const sy = Math.round(cy + ty * dir * step);
         if (sx < 0 || sx >= W || sy < 0 || sy >= H) break;
         if (sx === lastX && sy === lastY) continue;
+        const prevIdx = lastY * W + lastX;
+        const sIdx = sy * W + sx;
+        if (this.isDiagonalWallPinch(prevIdx, sIdx)) break;
         lastX = sx;
         lastY = sy;
 
-        const sIdx = sy * W + sx;
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
@@ -5516,7 +7854,7 @@ export class SandEngine {
           }
           const dx = sx + downStepX;
           const dy = sy + downStepY;
-          if (dx >= 0 && dx < W && dy >= 0 && dy < H && this.canEnterEmpty(mat, dy * W + dx)) {
+          if (dx >= 0 && dx < W && dy >= 0 && dy < H && this.canEnterEmptyFrom(sIdx, mat, dy * W + dx)) {
             return { dropDist: step, firstEmptyIdx, firstX, firstY };
           }
         }
@@ -5565,7 +7903,7 @@ export class SandEngine {
     if (chosenDir !== 0 && targetIdx !== -1) {
       this.waterDir[ci] = chosenDir;
       const adj = chosenDir === -1 ? leftAdj : rightAdj;
-      if (adj && this.canEnterEmpty(mat, adj.idx)) {
+      if (adj && this.canEnterEmptyFrom(ci, mat, adj.idx)) {
         this.remX[ci] += adjRate;
         if (this.remX[ci] >= 1) {
           this.remX[ci] -= 1;
@@ -5586,7 +7924,7 @@ export class SandEngine {
     if (buried) {
       const adjPref = pref === -1 ? leftAdj : rightAdj;
       const adjOpp = pref === -1 ? rightAdj : leftAdj;
-      if (adjPref && this.canEnterEmpty(mat, adjPref.idx)) {
+      if (adjPref && this.canEnterEmptyFrom(ci, mat, adjPref.idx)) {
         this.remX[ci] += spreadRate;
         if (this.remX[ci] >= 1) {
           this.remX[ci] -= 1;
@@ -5595,7 +7933,7 @@ export class SandEngine {
         }
         return;
       }
-      if (adjOpp && this.canEnterEmpty(mat, adjOpp.idx)) {
+      if (adjOpp && this.canEnterEmptyFrom(ci, mat, adjOpp.idx)) {
         this.waterDir[ci] = -pref;
         this.remX[ci] += spreadRate;
         if (this.remX[ci] >= 1) {
@@ -5610,7 +7948,7 @@ export class SandEngine {
     if (!buried && (adjLeftOpen || adjRightOpen)) {
       const adjPref = pref === -1 ? leftAdj : rightAdj;
       const adjOpp = pref === -1 ? rightAdj : leftAdj;
-      if (adjPref && this.canEnterEmpty(mat, adjPref.idx)) {
+      if (adjPref && this.canEnterEmptyFrom(ci, mat, adjPref.idx)) {
         this.remX[ci] += glideRate;
         if (this.remX[ci] >= 1) {
           this.remX[ci] -= 1;
@@ -5619,7 +7957,7 @@ export class SandEngine {
         }
         return;
       }
-      if (adjOpp && this.canEnterEmpty(mat, adjOpp.idx)) {
+      if (adjOpp && this.canEnterEmptyFrom(ci, mat, adjOpp.idx)) {
         this.waterDir[ci] = -pref;
         this.remX[ci] += glideRate;
         if (this.remX[ci] >= 1) {
@@ -5711,8 +8049,8 @@ export class SandEngine {
 
     const leftAdj = tanStep(-1);
     const rightAdj = tanStep(1);
-    const adjLeftOpen = leftAdj !== null && this.canEnterEmpty(STEAM, leftAdj.idx);
-    const adjRightOpen = rightAdj !== null && this.canEnterEmpty(STEAM, rightAdj.idx);
+    const adjLeftOpen = leftAdj !== null && this.canEnterEmptyFrom(ci, STEAM, leftAdj.idx);
+    const adjRightOpen = rightAdj !== null && this.canEnterEmptyFrom(ci, STEAM, rightAdj.idx);
 
     if (pressedUnderSteam && !adjLeftOpen && !adjRightOpen) {
       this.remX[ci] = 0;
@@ -5732,10 +8070,12 @@ export class SandEngine {
         const sy = Math.round(cy + ty * dir * step);
         if (sx < 0 || sx >= W || sy < 0 || sy >= H) break;
         if (sx === lastX && sy === lastY) continue;
+        const prevIdx = lastY * W + lastX;
+        const sIdx = sy * W + sx;
+        if (this.isDiagonalWallPinch(prevIdx, sIdx)) break;
         lastX = sx;
         lastY = sy;
 
-        const sIdx = sy * W + sx;
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
@@ -5757,7 +8097,14 @@ export class SandEngine {
           if (firstEmptyIdx === -1) firstEmptyIdx = sIdx;
           const rx = sx + riseStepX;
           const ry = sy + riseStepY;
-          if (rx >= 0 && rx < W && ry >= 0 && ry < H && this.canSteamPass(ci, ry * W + rx)) {
+          if (
+            rx >= 0 &&
+            rx < W &&
+            ry >= 0 &&
+            ry < H &&
+            !this.isDiagonalWallPinch(sIdx, ry * W + rx) &&
+            this.canSteamPass(ci, ry * W + rx)
+          ) {
             return { gapDist: step, firstEmptyIdx };
           }
         }
@@ -5793,7 +8140,7 @@ export class SandEngine {
     if (chosenDir !== 0 && targetIdx !== -1) {
       this.waterDir[ci] = chosenDir;
       const adj = chosenDir === -1 ? leftAdj : rightAdj;
-      if (adj && this.canEnterEmpty(STEAM, adj.idx)) {
+      if (adj && this.canEnterEmptyFrom(ci, STEAM, adj.idx)) {
         this.remX[ci] += 0.4;
         if (this.remX[ci] >= 1) {
           this.remX[ci] -= 1;
@@ -5812,7 +8159,7 @@ export class SandEngine {
     if (pressedUnderSteam) {
       const adjPref = pref === -1 ? leftAdj : rightAdj;
       const adjOpp = pref === -1 ? rightAdj : leftAdj;
-      if (adjPref && this.canEnterEmpty(STEAM, adjPref.idx)) {
+      if (adjPref && this.canEnterEmptyFrom(ci, STEAM, adjPref.idx)) {
         this.remX[ci] += 0.32;
         if (this.remX[ci] >= 1) {
           this.remX[ci] -= 1;
@@ -5820,7 +8167,7 @@ export class SandEngine {
         }
         return;
       }
-      if (adjOpp && this.canEnterEmpty(STEAM, adjOpp.idx)) {
+      if (adjOpp && this.canEnterEmptyFrom(ci, STEAM, adjOpp.idx)) {
         this.waterDir[ci] = -pref;
         this.remX[ci] += 0.32;
         if (this.remX[ci] >= 1) {
@@ -5834,7 +8181,7 @@ export class SandEngine {
     if (!pressedUnderSteam && (adjLeftOpen || adjRightOpen)) {
       const adjPref = pref === -1 ? leftAdj : rightAdj;
       const adjOpp = pref === -1 ? rightAdj : leftAdj;
-      if (adjPref && this.canEnterEmpty(STEAM, adjPref.idx)) {
+      if (adjPref && this.canEnterEmptyFrom(ci, STEAM, adjPref.idx)) {
         this.remX[ci] += 0.25;
         if (this.remX[ci] >= 1) {
           this.remX[ci] -= 1;
@@ -5842,7 +8189,7 @@ export class SandEngine {
         }
         return;
       }
-      if (adjOpp && this.canEnterEmpty(STEAM, adjOpp.idx)) {
+      if (adjOpp && this.canEnterEmptyFrom(ci, STEAM, adjOpp.idx)) {
         this.waterDir[ci] = -pref;
         this.remX[ci] += 0.25;
         if (this.remX[ci] >= 1) {
@@ -6275,11 +8622,1893 @@ export class SandEngine {
   step(): void {
     this.rebuildSinkMask();
     this.rebuildPortalMask();
+    this.stepRigidBodies();
     this.stepSimulation();
     this.stepHopperWalls();
     this.stepPortals();
     this.stepSinks();
     this.stepHoles();
+  }
+
+  getRigidObjects(): readonly RigidObject[] {
+    return this.rigidObjects;
+  }
+
+  spawnRigidObject(cx: number, cy: number, width: number, height: number): RigidObject {
+    const w = Math.max(MIN_OBJECT_SIZE, Math.min(MAX_OBJECT_SIZE, Math.round(width)));
+    const h = Math.max(MIN_OBJECT_SIZE, Math.min(MAX_OBJECT_SIZE, Math.round(height)));
+    const x = Math.max(w * 0.5, Math.min(this.width - w * 0.5, cx + 0.5));
+    const y = Math.max(h * 0.5, Math.min(this.height - h * 0.5, cy + 0.5));
+    const tone = (Math.random() - 0.5) * 26;
+    const obj: RigidObject = {
+      id: this.nextRigidId++,
+      x,
+      y,
+      w,
+      h,
+      angle: 0,
+      vx: 0,
+      vy: 0,
+      omega: 0,
+      r: clampByte(226 + tone),
+      g: clampByte(174 + tone * 0.85),
+      b: clampByte(96 + tone * 0.6),
+      held: false,
+      sleeping: false,
+      sleepTimer: 0,
+    };
+    this.rigidObjects.push(obj);
+    // Despertar objetos cercanos y separar el nuevo cuerpo si se creó encima de otro
+    const bound = Math.hypot(w * 0.5, h * 0.5) + 2;
+    for (const other of this.rigidObjects) {
+      if (other !== obj && Math.hypot(other.x - obj.x, other.y - obj.y) < bound + Math.hypot(other.w * 0.5, other.h * 0.5)) {
+        other.sleeping = false;
+        other.sleepTimer = 0;
+      }
+    }
+    for (let pass = 0; pass < 6; pass++) {
+      this.projectRigidOutOfStatic(obj, true);
+      for (const other of this.rigidObjects) {
+        if (other === obj || other.held) continue;
+        const dx = obj.x - other.x;
+        const dy = obj.y - other.y;
+        if (Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05) {
+          obj.x -= this.gravX * Math.max(1, h * 0.75);
+          obj.y -= this.gravY * Math.max(1, h * 0.75);
+          continue;
+        }
+        const ca = Math.cos(other.angle);
+        const sa = Math.sin(other.angle);
+        if (this.testRigidSAT(other, obj, ca, sa, 1, 0) && this.satOverlap > 0.04) {
+          obj.x += this.satNx * (this.satOverlap - 0.04) * 0.9;
+          obj.y += this.satNy * (this.satOverlap - 0.04) * 0.9;
+        }
+      }
+    }
+    this.projectRigidOutOfStatic(obj, true);
+    this.rigidMaskDirty = true;
+    this.rigidForceFullDisplace = true;
+    this.rebuildRigidMask();
+    this.displaceParticlesFromRigid(false);
+    return obj;
+  }
+
+  private doesRigidOverlapRect(obj: RigidObject, minX: number, minY: number, maxX: number, maxY: number): boolean {
+    const hw = obj.w * 0.5;
+    const hh = obj.h * 0.5;
+    const r = Math.hypot(hw, hh);
+    if (obj.x + r < minX || obj.x - r > maxX || obj.y + r < minY || obj.y - r > maxY) {
+      return false;
+    }
+    const cos = Math.cos(obj.angle);
+    const sin = Math.sin(obj.angle);
+    const rcx = (minX + maxX) * 0.5;
+    const rcy = (minY + maxY) * 0.5;
+    const rhw = (maxX - minX) * 0.5;
+    const rhh = (maxY - minY) * 0.5;
+    const dx = rcx - obj.x;
+    const dy = rcy - obj.y;
+
+    // 4 SAT axes: X, Y (rect) and local X, Y (OBB)
+    if (Math.abs(dx) > rhw + Math.abs(cos) * hw + Math.abs(sin) * hh) return false;
+    if (Math.abs(dy) > rhh + Math.abs(sin) * hw + Math.abs(cos) * hh) return false;
+    const lx = dx * cos + dy * sin;
+    const ly = -dx * sin + dy * cos;
+    if (Math.abs(lx) > hw + Math.abs(cos) * rhw + Math.abs(sin) * rhh) return false;
+    if (Math.abs(ly) > hh + Math.abs(sin) * rhw + Math.abs(cos) * rhh) return false;
+    return true;
+  }
+
+  private eraseRigidInRect(minX: number, minY: number, maxX: number, maxY: number): number {
+    let removed = 0;
+    const kept: RigidObject[] = [];
+    for (const obj of this.rigidObjects) {
+      if (this.doesRigidOverlapRect(obj, minX, minY, maxX, maxY)) {
+        removed += 1;
+        this.heldRigids = this.heldRigids.filter((hr) => hr.id !== obj.id);
+      } else {
+        kept.push(obj);
+      }
+    }
+    if (removed > 0) {
+      this.rigidObjects = kept;
+      this.rigidMaskDirty = true;
+      this.rebuildRigidMask();
+    }
+    return removed;
+  }
+
+  private wakeRigidsInRect(minX: number, minY: number, maxX: number, maxY: number): void {
+    const objs = this.rigidObjects;
+    if (objs.length === 0) return;
+    for (let i = 0; i < objs.length; i++) {
+      const obj = objs[i];
+      if (obj.held || !obj.sleeping) continue;
+      const hw = obj.w * 0.5;
+      const hh = obj.h * 0.5;
+      const cos = Math.cos(obj.angle);
+      const sin = Math.sin(obj.angle);
+      const ex = Math.abs(cos) * hw + Math.abs(sin) * hh;
+      const ey = Math.abs(sin) * hw + Math.abs(cos) * hh;
+      if (
+        obj.x + ex >= minX &&
+        obj.x - ex <= maxX &&
+        obj.y + ey >= minY &&
+        obj.y - ey <= maxY
+      ) {
+        obj.sleeping = false;
+        obj.sleepTimer = 0;
+      }
+    }
+  }
+
+  private ensureRigidScratch(n: number): void {
+    if (this.rCosBuf.length >= n) return;
+    let cap = this.rCosBuf.length;
+    while (cap < n) cap *= 2;
+    this.rCosBuf = new Float64Array(cap);
+    this.rSinBuf = new Float64Array(cap);
+    this.rExBuf = new Float64Array(cap);
+    this.rEyBuf = new Float64Array(cap);
+    this.rRadBuf = new Float64Array(cap);
+    this.rStartXBuf = new Float64Array(cap);
+    this.rStartYBuf = new Float64Array(cap);
+    this.rStartAngBuf = new Float64Array(cap);
+    this.rHadSupBuf = new Uint8Array(cap);
+    this.rDynBlkBuf = new Uint8Array(cap);
+    this.rPinnedBuf = new Uint8Array(cap);
+    this.rGroundedBuf = new Uint8Array(cap);
+    this.rTouchedBuf = new Uint8Array(cap);
+    this.awakeFlagBuf = new Uint8Array(cap);
+    this.rigidPairStamp = new Int32Array(cap);
+  }
+
+  private ensureRigidNodeCap(needed: number): void {
+    if (this.rigidNodeNext.length >= needed) return;
+    let cap = this.rigidNodeNext.length;
+    while (cap < needed) cap *= 2;
+    const nextArr = new Int32Array(cap);
+    const objArr = new Int32Array(cap);
+    nextArr.set(this.rigidNodeNext);
+    objArr.set(this.rigidNodeObj);
+    this.rigidNodeNext = nextArr;
+    this.rigidNodeObj = objArr;
+  }
+
+  private rebuildRigidSpatialGrid(activeObjs: RigidObject[]): void {
+    const cols = this.rigidGridCols;
+    const rows = this.rigidGridRows;
+    if (cols <= 0 || rows <= 0) return;
+    this.rigidCellHead.fill(-1);
+    this.rigidNodeCount = 0;
+
+    const head = this.rigidCellHead;
+    const n = activeObjs.length;
+    for (let i = 0; i < n; i++) {
+      const obj = activeObjs[i];
+      const ex = this.rExBuf[i] + 0.6;
+      const ey = this.rEyBuf[i] + 0.6;
+      const c0 = Math.max(0, Math.min(cols - 1, (obj.x - ex) >> 4));
+      const c1 = Math.max(0, Math.min(cols - 1, (obj.x + ex) >> 4));
+      const r0 = Math.max(0, Math.min(rows - 1, (obj.y - ey) >> 4));
+      const r1 = Math.max(0, Math.min(rows - 1, (obj.y + ey) >> 4));
+      const span = (c1 - c0 + 1) * (r1 - r0 + 1);
+      this.ensureRigidNodeCap(this.rigidNodeCount + span);
+      const nodeNext = this.rigidNodeNext;
+      const nodeObj = this.rigidNodeObj;
+      for (let r = r0; r <= r1; r++) {
+        const rowBase = r * cols;
+        for (let c = c0; c <= c1; c++) {
+          const cell = rowBase + c;
+          const node = this.rigidNodeCount++;
+          nodeObj[node] = i;
+          nodeNext[node] = head[cell];
+          head[cell] = node;
+        }
+      }
+    }
+  }
+
+  private rebuildRigidMask(): void {
+    if (!this.rigidMaskDirty) return;
+    this.rigidMaskDirty = false;
+    this.rigidMask.fill(0);
+    if (this.rigidObjects.length === 0) return;
+    const W = this.width;
+    const H = this.height;
+    for (let k = 0; k < this.rigidObjects.length; k++) {
+      const obj = this.rigidObjects[k];
+      if (obj.held) continue;
+      const cos = Math.cos(obj.angle);
+      const sin = Math.sin(obj.angle);
+      const hw = obj.w * 0.5;
+      const hh = obj.h * 0.5;
+      const testHw = hw <= 0.5 ? 0.58 : hw;
+      const testHh = hh <= 0.5 ? 0.58 : hh;
+      const ex = Math.abs(cos) * testHw + Math.abs(sin) * testHh + 0.5;
+      const ey = Math.abs(sin) * testHw + Math.abs(cos) * testHh + 0.5;
+      const x0 = Math.max(0, Math.floor(obj.x - ex));
+      const x1 = Math.min(W - 1, Math.ceil(obj.x + ex));
+      const y0 = Math.max(0, Math.floor(obj.y - ey));
+      const y1 = Math.min(H - 1, Math.ceil(obj.y + ey));
+      for (let gy = y0; gy <= y1; gy++) {
+        const dy = gy + 0.5 - obj.y;
+        const rowBase = gy * W;
+        for (let gx = x0; gx <= x1; gx++) {
+          const dx = gx + 0.5 - obj.x;
+          const lx = dx * cos + dy * sin;
+          if (lx < -testHw || lx > testHw) continue;
+          const ly = -dx * sin + dy * cos;
+          if (ly < -testHh || ly > testHh) continue;
+          this.rigidMask[rowBase + gx] = obj.id;
+        }
+      }
+    }
+  }
+
+  private isWallForParticle(ci: number, moverMat: PaintableMat): boolean {
+    const m = this.mat[ci];
+    if (m === BLOCK || m === CONVEYOR) return true;
+    const fm = this.filterMask[ci];
+    if (fm !== 0 && (fm & (1 << moverMat)) === 0) return true;
+    const wall = this.hopperMask[ci];
+    if (
+      wall >= 4 &&
+      isHopperCargo(moverMat, hopperModeOf(wall)) &&
+      !this.isHopperInwardOpen(this.hopperInward[ci], hopperModeOf(wall))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private findDisplaceCell(
+    startX: number,
+    startY: number,
+    moverMat: PaintableMat,
+    pushX = 0,
+    pushY = 0
+  ): number {
+    const W = this.width;
+    const H = this.height;
+    if (startX < 0 || startX >= W || startY < 0 || startY >= H) return -1;
+
+    this.displaceStampId += 1;
+    if (this.displaceStampId > 0x70000000) {
+      this.displaceStamp.fill(0);
+      this.displaceStampId = 1;
+    }
+    const stamp = this.displaceStampId;
+    const q = this.displaceQueue;
+    const distArr = this.displaceDist;
+    const stamps = this.displaceStamp;
+
+    const startIdx = startY * W + startX;
+    let head = 0;
+    let tail = 0;
+    stamps[startIdx] = stamp;
+    distArr[startIdx] = 0;
+    q[tail++] = startIdx;
+
+    const preferUp =
+      moverMat === WATER || moverMat === OIL || moverMat === ACID || moverMat === LAVA || moverMat === STEAM || moverMat === GAS;
+    const upX = -this.gravX;
+    const upY = -this.gravY;
+    const pushLen = Math.hypot(pushX, pushY);
+    const pnx = pushLen > 1e-4 ? pushX / pushLen : 0;
+    const pny = pushLen > 1e-4 ? pushY / pushLen : 0;
+
+    let bestIdx = -1;
+    let bestScore = Infinity;
+    let foundLayerDist = 255;
+    const MAX_DIST = 16;
+    const MAX_VISITED = 600;
+
+    while (head < tail) {
+      const cur = q[head++];
+      const d = distArr[cur];
+      if (d > foundLayerDist + 1 || d >= MAX_DIST) continue;
+
+      const cx = cur % W;
+      const cy = (cur - cx) / W;
+
+      // Expandir primero cardinales y luego diagonales sin atravesar esquinas sólidas
+      for (let dir = 0; dir < 8; dir++) {
+        const dx = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 || dir === 3 ? 0 : dir === 4 || dir === 6 ? 1 : -1;
+        const dy = dir === 2 ? 1 : dir === 3 ? -1 : dir === 0 || dir === 1 ? 0 : dir === 4 || dir === 5 ? 1 : -1;
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+        const ni = ny * W + nx;
+        if (stamps[ni] === stamp) continue;
+
+        if (this.isWallForParticle(ni, moverMat)) continue;
+        if (dx !== 0 && dy !== 0) {
+          // Evitar cruzar en diagonal a través de muros sólidos de 1 px
+          if (
+            this.isWallForParticle(cy * W + nx, moverMat) ||
+            this.isWallForParticle(ny * W + cx, moverMat)
+          ) {
+            continue;
+          }
+        }
+
+        stamps[ni] = stamp;
+        const nd = d + 1;
+        distArr[ni] = nd;
+        if (tail < MAX_VISITED && nd <= MAX_DIST) {
+          q[tail++] = ni;
+        }
+
+        if (this.canEnterEmpty(moverMat, ni)) {
+          if (nd < foundLayerDist) foundLayerDist = nd;
+          const ox = nx - startX;
+          const oy = ny - startY;
+          const euclid = Math.hypot(ox, oy) || 1;
+          const upBias = preferUp ? -((ox * upX + oy * upY) / euclid) * 1.4 : 0;
+          const dirBias = pushLen > 1e-4 ? -((ox * pnx + oy * pny) / euclid) * 0.7 : 0;
+          const score = nd + euclid * 0.25 + upBias + dirBias;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = ni;
+          }
+        }
+      }
+    }
+
+    return bestIdx;
+  }
+
+  private displaceParticlesFromRigid(onlyTouched = false): void {
+    if (this.rigidObjects.length === 0) return;
+    const W = this.width;
+    const H = this.height;
+    const list = onlyTouched ? this.activeRigidBuf : this.rigidObjects;
+    const touched = this.rTouchedBuf;
+    const len = list.length;
+    for (let idx = 0; idx < len; idx++) {
+      if (onlyTouched && touched[idx] === 0) continue;
+      const obj = list[idx];
+      if (obj.held) continue;
+      const hw = obj.w * 0.5;
+      const hh = obj.h * 0.5;
+      const cos = onlyTouched ? this.rCosBuf[idx] : Math.cos(obj.angle);
+      const sin = onlyTouched ? this.rSinBuf[idx] : Math.sin(obj.angle);
+      const ex = Math.abs(cos) * hw + Math.abs(sin) * hh + 0.7;
+      const ey = Math.abs(sin) * hw + Math.abs(cos) * hh + 0.7;
+      const x0 = Math.max(0, Math.floor(obj.x - ex));
+      const x1 = Math.min(W - 1, Math.ceil(obj.x + ex));
+      const y0 = Math.max(0, Math.floor(obj.y - ey));
+      const y1 = Math.min(H - 1, Math.ceil(obj.y + ey));
+      for (let gy = y0; gy <= y1; gy++) {
+        const rowBase = gy * W;
+        for (let gx = x0; gx <= x1; gx++) {
+          const i = rowBase + gx;
+          if (this.rigidMask[i] !== obj.id) continue;
+          const m = this.mat[i];
+          if (m === EMPTY || m === BLOCK || m === CONVEYOR) continue;
+          if (isLooseMat(m)) {
+            const awayX = gx + 0.5 - obj.x + obj.vx * 1.5;
+            const awayY = gy + 0.5 - obj.y + obj.vy * 1.5;
+            const dst = this.findDisplaceCell(gx, gy, m, awayX, awayY);
+            if (dst !== -1) {
+              this.moveParticle(i, dst);
+              if (m === WATER || m === OIL) {
+                this.vx[dst] += obj.vx * 0.22 + ((gx + 0.5 - obj.x) >= 0 ? 0.1 : -0.1);
+                this.vy[dst] += Math.min(0, obj.vy * 0.2) - 0.1;
+              } else {
+                this.vx[dst] += obj.vx * 0.28;
+                this.vy[dst] += obj.vy * 0.28;
+              }
+            }
+          } else {
+            this.addCount(m, -1);
+            this.mat[i] = EMPTY;
+            this.vx[i] = 0;
+            this.vy[i] = 0;
+            this.remX[i] = 0;
+            this.remY[i] = 0;
+            this.fireLife[i] = 0;
+          }
+        }
+      }
+    }
+    if (!onlyTouched) {
+      this.rigidForceFullDisplace = false;
+    }
+  }
+
+  private getRigidLocalPoints(w: number, h: number): {
+    perim: Array<[number, number]>;
+    interior: Array<[number, number]>;
+  } {
+    const key = (w << 8) | h;
+    const cached = this.rigidSampleCache.get(key);
+    if (cached) return cached;
+
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const perim: Array<[number, number]> = [
+      [-hw, -hh],
+      [hw, -hh],
+      [hw, hh],
+      [-hw, hh],
+    ];
+    const addEdge = (x0: number, y0: number, x1: number, y1: number, len: number) => {
+      const segs = Math.max(1, Math.ceil(len / 0.9));
+      for (let k = 1; k < segs; k++) {
+        const t = k / segs;
+        perim.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]);
+      }
+    };
+    addEdge(-hw, -hh, hw, -hh, w);
+    addEdge(hw, -hh, hw, hh, h);
+    addEdge(hw, hh, -hw, hh, w);
+    addEdge(-hw, hh, -hw, -hh, h);
+
+    const interior: Array<[number, number]> = [];
+    const nx = Math.max(1, Math.min(6, Math.ceil(w / 1.5)));
+    const ny = Math.max(1, Math.min(6, Math.ceil(h / 1.5)));
+    for (let iy = 0; iy < ny; iy++) {
+      const ly = ny === 1 ? 0 : -hh * 0.72 + ((hh * 1.44) * iy) / (ny - 1);
+      for (let ix = 0; ix < nx; ix++) {
+        const lx = nx === 1 ? 0 : -hw * 0.72 + ((hw * 1.44) * ix) / (nx - 1);
+        interior.push([lx, ly]);
+      }
+    }
+    const result = { perim, interior };
+    this.rigidSampleCache.set(key, result);
+    return result;
+  }
+
+  private isRigidStaticCell(gx: number, gy: number): boolean {
+    if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) return true;
+    const ci = gy * this.width + gx;
+    const m = this.mat[ci];
+    return m === BLOCK || m === CONVEYOR || this.filterMask[ci] !== 0;
+  }
+
+  /**
+   * Proyecta un cuerpo rígido fuera de bordes y celdas estáticas (BLOCK / CONVEYOR / FILTER)
+   * usando SAT OBB-vs-celda y respetando caras expuestas para evitar atascos internos o túneles.
+   */
+  private projectRigidOutOfStatic(obj: RigidObject, hard: boolean): {
+    hit: boolean;
+    contacts: Array<{
+      rx: number;
+      ry: number;
+      nx: number;
+      ny: number;
+      beltVx: number;
+      beltVy: number;
+      isBelt: boolean;
+    }>;
+  } {
+    const W = this.width;
+    const H = this.height;
+    const hw = obj.w * 0.5;
+    const hh = obj.h * 0.5;
+    const cos = Math.cos(obj.angle);
+    const sin = Math.sin(obj.angle);
+    const ex = Math.abs(cos) * hw + Math.abs(sin) * hh;
+    const ey = Math.abs(sin) * hw + Math.abs(cos) * hh;
+
+    const SLOP = hard ? 0.008 : 0.008;
+    const contacts: Array<{
+      rx: number;
+      ry: number;
+      nx: number;
+      ny: number;
+      beltVx: number;
+      beltVy: number;
+      isBelt: boolean;
+    }> = [];
+    let hit = false;
+
+    // 1. Bordes del escenario
+    if (obj.x - ex < 0) {
+      const pen = -(obj.x - ex);
+      if (pen > SLOP) obj.x += pen - SLOP;
+      hit = true;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+        const rx = sx * hw * cos - sy * hh * sin;
+        const ry = sx * hw * sin + sy * hh * cos;
+        if (obj.x + rx < 0.03) {
+          contacts.push({ rx, ry, nx: 1, ny: 0, beltVx: 0, beltVy: 0, isBelt: false });
+        }
+      }
+    } else if (obj.x + ex > W) {
+      const pen = obj.x + ex - W;
+      if (pen > SLOP) obj.x -= pen - SLOP;
+      hit = true;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+        const rx = sx * hw * cos - sy * hh * sin;
+        const ry = sx * hw * sin + sy * hh * cos;
+        if (obj.x + rx > W - 0.03) {
+          contacts.push({ rx, ry, nx: -1, ny: 0, beltVx: 0, beltVy: 0, isBelt: false });
+        }
+      }
+    }
+
+    if (obj.y - ey < 0) {
+      const pen = -(obj.y - ey);
+      if (pen > SLOP) obj.y += pen - SLOP;
+      hit = true;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+        const rx = sx * hw * cos - sy * hh * sin;
+        const ry = sx * hw * sin + sy * hh * cos;
+        if (obj.y + ry < 0.03) {
+          contacts.push({ rx, ry, nx: 0, ny: 1, beltVx: 0, beltVy: 0, isBelt: false });
+        }
+      }
+    } else if (obj.y + ey > H) {
+      const pen = obj.y + ey - H;
+      if (pen > SLOP) obj.y -= pen - SLOP;
+      hit = true;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+        const rx = sx * hw * cos - sy * hh * sin;
+        const ry = sx * hw * sin + sy * hh * cos;
+        if (obj.y + ry > H - 0.03) {
+          contacts.push({ rx, ry, nx: 0, ny: -1, beltVx: 0, beltVy: 0, isBelt: false });
+        }
+      }
+    }
+
+    // 2. SAT exacto contra cada celda estática expuesta dentro del AABB
+    const gx0 = Math.max(0, Math.floor(obj.x - ex - 0.02));
+    const gx1 = Math.min(W - 1, Math.floor(obj.x + ex + 0.02));
+    const gy0 = Math.max(0, Math.floor(obj.y - ey - 0.02));
+    const gy1 = Math.min(H - 1, Math.floor(obj.y + ey + 0.02));
+
+    let corrPosX = 0;
+    let corrNegX = 0;
+    let corrPosY = 0;
+    let corrNegY = 0;
+    let interiorOverlapCount = 0;
+
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        if (!this.isRigidStaticCell(gx, gy)) continue;
+
+        const openLeft = !this.isRigidStaticCell(gx - 1, gy);
+        const openRight = !this.isRigidStaticCell(gx + 1, gy);
+        const openTop = !this.isRigidStaticCell(gx, gy - 1);
+        const openBottom = !this.isRigidStaticCell(gx, gy + 1);
+
+        const cx = gx + 0.5;
+        const cy = gy + 0.5;
+        const dx = obj.x - cx;
+        const dy = obj.y - cy;
+
+        const ox = 0.5 + ex - Math.abs(dx);
+        if (ox <= 0) continue;
+        const oy = 0.5 + ey - Math.abs(dy);
+        if (oy <= 0) continue;
+
+        const u0 = cos * dx + sin * dy;
+        const u1 = -sin * dx + cos * dy;
+        const p2 = 0.5 * (Math.abs(cos) + Math.abs(sin)) + hw - Math.abs(u0);
+        if (p2 <= 0) continue;
+        const p3 = 0.5 * (Math.abs(sin) + Math.abs(cos)) + hh - Math.abs(u1);
+        if (p3 <= 0) continue;
+
+        if (!openLeft && !openRight && !openTop && !openBottom) {
+          interiorOverlapCount += 1;
+          continue;
+        }
+
+        const sx = dx >= 0 ? 1 : -1;
+        const sy = dy >= 0 ? 1 : -1;
+        const validX = sx > 0 ? openRight : openLeft;
+        const validY = sy > 0 ? openBottom : openTop;
+        const isExposedCorner = (openLeft || openRight) && (openTop || openBottom);
+
+        let bestDepth = Infinity;
+        let bestNx = 0;
+        let bestNy = 0;
+
+        if (validX && ox < bestDepth) {
+          bestDepth = ox;
+          bestNx = sx;
+          bestNy = 0;
+        }
+        if (validY && oy < bestDepth) {
+          bestDepth = oy;
+          bestNx = 0;
+          bestNy = sy;
+        }
+
+        if (isExposedCorner) {
+          const s2 = u0 >= 0 ? 1 : -1;
+          const n2x = cos * s2;
+          const n2y = sin * s2;
+          if (
+            p2 < bestDepth &&
+            ((n2x >= 0 ? openRight : openLeft) || (n2y >= 0 ? openBottom : openTop))
+          ) {
+            bestDepth = p2;
+            bestNx = n2x;
+            bestNy = n2y;
+          }
+
+          const s3 = u1 >= 0 ? 1 : -1;
+          const n3x = -sin * s3;
+          const n3y = cos * s3;
+          if (
+            p3 < bestDepth &&
+            ((n3x >= 0 ? openRight : openLeft) || (n3y >= 0 ? openBottom : openTop))
+          ) {
+            bestDepth = p3;
+            bestNx = n3x;
+            bestNy = n3y;
+          }
+        }
+
+        if (!Number.isFinite(bestDepth)) {
+          // Si ningún eje coincide con su lado abierto, usar el lado abierto más cercano
+          const opts: Array<[number, number, number]> = [];
+          if (openLeft) opts.push([obj.x + ex - gx, -1, 0]);
+          if (openRight) opts.push([gx + 1 - (obj.x - ex), 1, 0]);
+          if (openTop) opts.push([obj.y + ey - gy, 0, -1]);
+          if (openBottom) opts.push([gy + 1 - (obj.y - ey), 0, 1]);
+          opts.sort((a, b) => a[0] - b[0]);
+          if (opts.length === 0) continue;
+          bestDepth = Math.max(0, opts[0][0]);
+          bestNx = opts[0][1];
+          bestNy = opts[0][2];
+        }
+
+        hit = true;
+        const push = Math.max(0, bestDepth - SLOP);
+        if (push > 0) {
+          if (bestNx > 0) corrPosX = Math.max(corrPosX, bestNx * push);
+          else if (bestNx < 0) corrNegX = Math.max(corrNegX, -bestNx * push);
+          if (bestNy > 0) corrPosY = Math.max(corrPosY, bestNy * push);
+          else if (bestNy < 0) corrNegY = Math.max(corrNegY, -bestNy * push);
+        }
+
+        const ci = gy * W + gx;
+        const m = this.mat[ci];
+        const isBelt = m === CONVEYOR || this.filterMask[ci] !== 0;
+        let beltVx = 0;
+        let beltVy = 0;
+        if (isBelt) {
+          const tile = SandEngine.getTileOrigin(gx, gy, H);
+          const tKey = `${tile.left},${tile.top}`;
+          const beltDir = this.conveyors.get(tKey)?.dir ?? this.filters.get(tKey)?.dir ?? 0;
+          if (beltDir !== 0) {
+            const beltSpeed = 0.56;
+            beltVx = -bestNy * beltDir * beltSpeed;
+            beltVy = bestNx * beltDir * beltSpeed;
+          }
+        }
+
+        // Puntos de contacto exactos (vértices del OBB dentro de la celda o viceversa)
+        let sumX = 0;
+        let sumY = 0;
+        let count = 0;
+        const cTol = 0.03;
+        for (const [csx, csy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+          const vx = obj.x + csx * hw * cos - csy * hh * sin;
+          const vy = obj.y + csx * hw * sin + csy * hh * cos;
+          if (vx >= gx - cTol && vx <= gx + 1 + cTol && vy >= gy - cTol && vy <= gy + 1 + cTol) {
+            sumX += vx;
+            sumY += vy;
+            count += 1;
+          }
+        }
+        if (count === 0) {
+          for (const [ux, uy] of [[gx, gy], [gx + 1, gy], [gx + 1, gy + 1], [gx, gy + 1]] as const) {
+            const rx = ux - obj.x;
+            const ry = uy - obj.y;
+            const lx = rx * cos + ry * sin;
+            const ly = -rx * sin + ry * cos;
+            if (Math.abs(lx) <= hw + cTol && Math.abs(ly) <= hh + cTol) {
+              sumX += ux;
+              sumY += uy;
+              count += 1;
+            }
+          }
+        }
+
+        const cpx = count > 0 ? sumX / count : Math.max(gx, Math.min(gx + 1, obj.x));
+        const cpy = count > 0 ? sumY / count : Math.max(gy, Math.min(gy + 1, obj.y));
+        contacts.push({
+          rx: cpx - obj.x,
+          ry: cpy - obj.y,
+          nx: bestNx,
+          ny: bestNy,
+          beltVx,
+          beltVy,
+          isBelt,
+        });
+      }
+    }
+
+    const totalPushX = Math.min(2.5, corrPosX) - Math.min(2.5, corrNegX);
+    const totalPushY = Math.min(2.5, corrPosY) - Math.min(2.5, corrNegY);
+    obj.x += totalPushX;
+    obj.y += totalPushY;
+
+    // Respaldo si el centro quedó atrapado profundamente dentro de un bloque 5x5
+    if (interiorOverlapCount > 0 && this.isRigidStaticCell(Math.floor(obj.x), Math.floor(obj.y))) {
+      const startGx = Math.floor(obj.x);
+      const startGy = Math.floor(obj.y);
+      let bestDist = Infinity;
+      let targetX = obj.x;
+      let targetY = obj.y;
+      for (let r = 1; r <= 6; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            const tx = startGx + dx;
+            const ty = startGy + dy;
+            if (tx < 0 || tx >= W || ty < 0 || ty >= H) continue;
+            if (this.isRigidStaticCell(tx, ty)) continue;
+            const d = Math.hypot(dx, dy);
+            if (d < bestDist) {
+              bestDist = d;
+              targetX = tx + 0.5;
+              targetY = ty + 0.5;
+            }
+          }
+        }
+        if (bestDist < Infinity) break;
+      }
+      if (bestDist < Infinity) {
+        const dx = targetX - obj.x;
+        const dy = targetY - obj.y;
+        const l = Math.hypot(dx, dy) || 1;
+        obj.x += (dx / l) * Math.min(2.5, l);
+        obj.y += (dy / l) * Math.min(2.5, l);
+        hit = true;
+      }
+    }
+
+    return { hit, contacts };
+  }
+
+  private stepRigidBodies(): void {
+    if (this.rigidObjects.length === 0) return;
+
+    const W = this.width;
+    const H = this.height;
+    const SUBSTEPS = 4;
+    const dt = 1 / SUBSTEPS;
+
+    // Despertar todos si cambió la gravedad
+    if (this.gravityAngle !== this.lastRigidGravAngle) {
+      this.lastRigidGravAngle = this.gravityAngle;
+      for (const obj of this.rigidObjects) {
+        obj.sleeping = false;
+        obj.sleepTimer = 0;
+      }
+    }
+
+    const isGranularCell = (gx: number, gy: number): boolean => {
+      if (gx < 0 || gx >= W || gy < 0 || gy >= H) return true;
+      const ci = gy * W + gx;
+      const m = this.mat[ci];
+      return (
+        m === BLOCK ||
+        m === CONVEYOR ||
+        this.filterMask[ci] !== 0 ||
+        m === SAND ||
+        m === COAL ||
+        m === COMPOST ||
+        m === MIX ||
+        m === SNOW ||
+        m === LEAVES
+      );
+    };
+
+    const isGrainMat = (m: number): boolean =>
+      m === SAND || m === COAL || m === COMPOST || m === MIX || m === SNOW || m === LEAVES;
+
+    const computeGridNormal = (gx: number, gy: number, fn: (nx: number, ny: number) => boolean): [number, number] | null => {
+      let nx = 0;
+      let ny = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const weight = dx === 0 || dy === 0 ? 1.4 : 0.7;
+          if (!fn(gx + dx, gy + dy)) {
+            nx += dx * weight;
+            ny += dy * weight;
+          }
+        }
+      }
+      const len = Math.hypot(nx, ny);
+      if (len < 1e-4) return null;
+      return [nx / len, ny / len];
+    };
+
+    const gdx = this.gravityAngle === 0 ? 0 : Math.round(this.gravX);
+    const gdy = this.gravityAngle === 0 ? 1 : Math.round(this.gravY);
+
+    interface RigidContact {
+      rx: number;
+      ry: number;
+      nx: number;
+      ny: number;
+      restitution: number;
+      mu: number;
+      invOtherMass: number;
+      beltVx: number;
+      beltVy: number;
+    }
+
+    const activeObjs = this.activeRigidBuf;
+    activeObjs.length = 0;
+    for (let k = 0; k < this.rigidObjects.length; k++) {
+      const o = this.rigidObjects[k];
+      if (!o.held) activeObjs.push(o);
+    }
+    const n = activeObjs.length;
+    if (n === 0) {
+      if (this.rigidMaskDirty) this.rebuildRigidMask();
+      return;
+    }
+
+    this.ensureRigidScratch(n);
+    const rCos = this.rCosBuf;
+    const rSin = this.rSinBuf;
+    const rEx = this.rExBuf;
+    const rEy = this.rEyBuf;
+    const rRad = this.rRadBuf;
+    const startX = this.rStartXBuf;
+    const startY = this.rStartYBuf;
+    const startAngle = this.rStartAngBuf;
+    const hadSupport = this.rHadSupBuf;
+    const dynamicBlocked = this.rDynBlkBuf;
+    const staticPinned = this.rPinnedBuf;
+    const grounded = this.rGroundedBuf;
+    const touched = this.rTouchedBuf;
+    const isAwake = this.awakeFlagBuf;
+
+    let sleepingCount = 0;
+    for (let idx = 0; idx < n; idx++) {
+      const obj = activeObjs[idx];
+      const cos = Math.cos(obj.angle);
+      const sin = Math.sin(obj.angle);
+      const hw = obj.w * 0.5;
+      const hh = obj.h * 0.5;
+      rCos[idx] = cos;
+      rSin[idx] = sin;
+      rEx[idx] = Math.abs(cos) * hw + Math.abs(sin) * hh;
+      rEy[idx] = Math.abs(sin) * hw + Math.abs(cos) * hh;
+      rRad[idx] = Math.hypot(hw, hh);
+      startX[idx] = obj.x;
+      startY[idx] = obj.y;
+      startAngle[idx] = obj.angle;
+      hadSupport[idx] = 0;
+      dynamicBlocked[idx] = 0;
+      staticPinned[idx] = 0;
+      grounded[idx] = 0;
+      touched[idx] = 0;
+      if (obj.sleeping) {
+        isAwake[idx] = 0;
+        sleepingCount += 1;
+      } else {
+        isAwake[idx] = 1;
+      }
+    }
+
+    // Construir cuadrantes espaciales una vez (O(n), cero asignaciones)
+    this.rebuildRigidSpatialGrid(activeObjs);
+    const cols = this.rigidGridCols;
+    const rows = this.rigidGridRows;
+    const cellHead = this.rigidCellHead;
+    let nodeNext = this.rigidNodeNext;
+    let nodeObj = this.rigidNodeObj;
+
+    // Comprobar despertar de objetos dormidos (en rondas si hay muchos, y al instante ante eventos/impactos)
+    const staggerMask = sleepingCount > 24 ? 3 : 0;
+    const gravX = this.gravX;
+    const gravY = this.gravY;
+    const pairStamp = this.rigidPairStamp;
+    const awakeIdx = this.awakeIdxBuf;
+    awakeIdx.length = 0;
+
+    for (let idx = 0; idx < n; idx++) {
+      const obj = activeObjs[idx];
+      if (!obj.sleeping) {
+        awakeIdx.push(idx);
+        touched[idx] = 1;
+        continue;
+      }
+      if (staggerMask !== 0 && ((idx + this.tickCount) & staggerMask) !== 0) {
+        continue;
+      }
+
+      const cos = rCos[idx];
+      const sin = rSin[idx];
+      const hw = obj.w * 0.5;
+      const hh = obj.h * 0.5;
+      const ex = rEx[idx];
+      const ey = rEy[idx];
+      const sample = this.getRigidLocalPoints(obj.w, obj.h);
+
+      let shouldWake = false;
+      let liquidCount = 0;
+      const interior = sample.interior;
+      for (let k = 0; k < interior.length; k++) {
+        const pt = interior[k];
+        const gx = Math.floor(obj.x + pt[0] * cos - pt[1] * sin);
+        const gy = Math.floor(obj.y + pt[0] * sin + pt[1] * cos);
+        if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+        const ci = gy * W + gx;
+        const m = this.mat[ci];
+        if (this.hopperMask[ci] === 1 || this.hopperMask[ci] === 4) {
+          shouldWake = true;
+          break;
+        }
+        if (m === WATER || m === OIL || m === LAVA || m === ACID) {
+          liquidCount += 1;
+        }
+      }
+      if (!shouldWake && liquidCount >= Math.max(1, Math.ceil(interior.length * 0.18))) {
+        shouldWake = true;
+      }
+
+      if (!shouldWake) {
+        let supported = false;
+        const probeOffX = gravX * 0.65;
+        const probeOffY = gravY * 0.65;
+        const projGrav =
+          Math.abs(gravX * cos + gravY * sin) * hw +
+          Math.abs(-gravX * sin + gravY * cos) * hh;
+        const minGravProj = projGrav * 0.25;
+        const perim = sample.perim;
+        for (let k = 0; k < perim.length; k++) {
+          const pt = perim[k];
+          const wx = pt[0] * cos - pt[1] * sin;
+          const wy = pt[0] * sin + pt[1] * cos;
+          if (wx * gravX + wy * gravY < minGravProj) continue;
+          const gx = Math.floor(obj.x + wx + probeOffX);
+          const gy = Math.floor(obj.y + wy + probeOffY);
+          if (gx < 0 || gx >= W || gy < 0 || gy >= H) {
+            supported = true;
+            break;
+          }
+          const ci = gy * W + gx;
+          if (isGranularCell(gx, gy)) {
+            if (this.mat[ci] === CONVEYOR || this.filterMask[ci] !== 0) {
+              shouldWake = true;
+            }
+            supported = true;
+            break;
+          }
+        }
+
+        if (!supported && !shouldWake) {
+          const minBx = obj.x - ex + probeOffX - 0.35;
+          const maxBx = obj.x + ex + probeOffX + 0.35;
+          const minBy = obj.y - ey + probeOffY - 0.35;
+          const maxBy = obj.y + ey + probeOffY + 0.35;
+          const c0 = Math.max(0, Math.min(cols - 1, minBx >> 4));
+          const c1 = Math.max(0, Math.min(cols - 1, maxBx >> 4));
+          const r0 = Math.max(0, Math.min(rows - 1, minBy >> 4));
+          const r1 = Math.max(0, Math.min(rows - 1, maxBy >> 4));
+          this.rigidPairStampId += 1;
+          if (this.rigidPairStampId > 0x70000000) {
+            pairStamp.fill(0);
+            this.rigidPairStampId = 1;
+          }
+          const stamp = this.rigidPairStampId;
+          outerSup: for (let r = r0; r <= r1; r++) {
+            const rowBase = r * cols;
+            for (let c = c0; c <= c1; c++) {
+              let node = cellHead[rowBase + c];
+              while (node !== -1) {
+                const j = nodeObj[node];
+                node = nodeNext[node];
+                if (j === idx || pairStamp[j] === stamp) continue;
+                pairStamp[j] = stamp;
+                const other = activeObjs[j];
+                if ((other.x - obj.x) * gravX + (other.y - obj.y) * gravY <= 0.15) continue;
+                const oex = rEx[j];
+                const oey = rEy[j];
+                if (
+                  other.x + oex >= minBx &&
+                  other.x - oex <= maxBx &&
+                  other.y + oey >= minBy &&
+                  other.y - oey <= maxBy
+                ) {
+                  if (
+                    !other.sleeping &&
+                    (other.vx * other.vx + other.vy * other.vy >= 0.0064 || Math.abs(other.omega) >= 0.025)
+                  ) {
+                    shouldWake = true;
+                  }
+                  supported = true;
+                  break outerSup;
+                }
+              }
+            }
+          }
+        }
+
+        if (!supported) shouldWake = true;
+      }
+
+      if (shouldWake) {
+        obj.sleeping = false;
+        obj.sleepTimer = 0;
+        isAwake[idx] = 1;
+        touched[idx] = 1;
+        awakeIdx.push(idx);
+      }
+    }
+
+    // Salida inmediata si todos los objetos están dormidos
+    if (awakeIdx.length === 0) {
+      if (this.rigidMaskDirty) this.rebuildRigidMask();
+      if (this.rigidForceFullDisplace) this.displaceParticlesFromRigid(false);
+      return;
+    }
+
+    // Ordenar SOLO los despiertos de abajo hacia arriba según la gravedad
+    if (awakeIdx.length > 1) {
+      awakeIdx.sort(
+        (ia, ib) =>
+          (activeObjs[ib].x * gravX + activeObjs[ib].y * gravY) -
+          (activeObjs[ia].x * gravX + activeObjs[ia].y * gravY)
+      );
+    }
+
+    const RIGID_DENSITY = 2.8;
+    const wakeBody = (j: number) => {
+      const target = activeObjs[j];
+      if (!target.sleeping) return;
+      target.sleeping = false;
+      target.sleepTimer = 0;
+      if (isAwake[j] === 0) {
+        isAwake[j] = 1;
+        touched[j] = 1;
+        awakeIdx.push(j);
+      }
+    };
+
+    const refreshCache = (idx: number, obj: RigidObject) => {
+      const cos = Math.cos(obj.angle);
+      const sin = Math.sin(obj.angle);
+      const hw = obj.w * 0.5;
+      const hh = obj.h * 0.5;
+      rCos[idx] = cos;
+      rSin[idx] = sin;
+      rEx[idx] = Math.abs(cos) * hw + Math.abs(sin) * hh;
+      rEy[idx] = Math.abs(sin) * hw + Math.abs(cos) * hh;
+    };
+
+    const PAIR_SLOP = 0.045;
+    for (let sub = 0; sub < SUBSTEPS; sub++) {
+      const awakeLenStart = awakeIdx.length;
+
+      // 1. Fuerzas, inmersión, tolvas, gravedad e integración (solo despiertos)
+      for (let ai = 0; ai < awakeLenStart; ai++) {
+        const idx = awakeIdx[ai];
+        const obj = activeObjs[idx];
+        if (obj.sleeping) continue;
+
+        const { interior } = this.getRigidLocalPoints(obj.w, obj.h);
+        const cos = rCos[idx];
+        const sin = rSin[idx];
+
+        let waterHits = 0;
+        let oilHits = 0;
+        let lavaHits = 0;
+        let acidHits = 0;
+        let hopperHits = 0;
+        let hPushX = 0;
+        let hPushY = 0;
+        let hCenterX = 0;
+        let hCenterY = 0;
+        let hEject = false;
+
+        for (let k = 0; k < interior.length; k++) {
+          const pt = interior[k];
+          const gx = Math.floor(obj.x + pt[0] * cos - pt[1] * sin);
+          const gy = Math.floor(obj.y + pt[0] * sin + pt[1] * cos);
+          if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+          const ci = gy * W + gx;
+          const m = this.mat[ci];
+          if (m === WATER) waterHits += 1;
+          else if (m === OIL) oilHits += 1;
+          else if (m === LAVA) lavaHits += 1;
+          else if (m === ACID) acidHits += 1;
+
+          if (this.hopperMask[ci] === 1 || this.hopperMask[ci] === 4) {
+            const tile = SandEngine.getTileOrigin(gx, gy, H);
+            const hopper = this.hoppers.get(`${tile.left},${tile.top}`);
+            if (hopper && hopper.mode === 'solid') {
+              const code = HOPPER_DIR_CODE[hopper.out];
+              hPushX += HOPPER_VEC_X[code];
+              hPushY += HOPPER_VEC_Y[code];
+              hCenterX += tile.left + TILE_SIZE * 0.5;
+              hCenterY += tile.top + TILE_SIZE * 0.5;
+              if (this.nextHopper(hopper) === null) hEject = true;
+              hopperHits += 1;
+            }
+          }
+        }
+
+        const nInt = interior.length;
+        const waterFrac = waterHits / nInt;
+        const oilFrac = oilHits / nInt;
+        const lavaFrac = lavaHits / nInt;
+        const acidFrac = acidHits / nInt;
+        const liquidFrac = Math.min(1, waterFrac + oilFrac + lavaFrac + acidFrac);
+        if (liquidFrac > 0.14 || hopperHits > 0) {
+          dynamicBlocked[idx] = 1;
+        }
+
+        const gravScale = Math.max(
+          0.26,
+          1 - 0.56 * waterFrac - 0.22 * oilFrac - 0.62 * lavaFrac - 0.48 * acidFrac
+        );
+        const gravAccel = 0.22 * gravScale;
+
+        if (hopperHits > 0) {
+          const hpLen = Math.hypot(hPushX, hPushY) || 1;
+          const px = hPushX / hpLen;
+          const py = hPushY / hpLen;
+          const avgCx = hCenterX / hopperHits;
+          const avgCy = hCenterY / hopperHits;
+          const targetSpeed = hEject ? 1.55 : 1.15;
+          obj.vx += (px * targetSpeed - obj.vx) * 0.28;
+          obj.vy += (py * targetSpeed - obj.vy) * 0.28;
+          const perpX = -py;
+          const perpY = px;
+          const offset = (avgCx - obj.x) * perpX + (avgCy - obj.y) * perpY;
+          obj.vx += perpX * offset * 0.12;
+          obj.vy += perpY * offset * 0.12;
+          obj.omega *= 0.88;
+        } else {
+          obj.vx += gravX * gravAccel * dt;
+          obj.vy += gravY * gravAccel * dt;
+        }
+
+        if (liquidFrac > 0) {
+          const linDrag =
+            0.996 -
+            (0.18 * waterFrac + 0.10 * oilFrac + 0.30 * lavaFrac + 0.14 * acidFrac);
+          const angDrag =
+            0.991 -
+            (0.24 * waterFrac + 0.14 * oilFrac + 0.36 * lavaFrac + 0.18 * acidFrac);
+          const ld = Math.max(0.5, linDrag);
+          const ad = Math.max(0.45, angDrag);
+          obj.vx *= ld;
+          obj.vy *= ld;
+          obj.omega *= ad;
+        } else {
+          obj.vx *= 0.996;
+          obj.vy *= 0.996;
+          obj.omega *= 0.991;
+        }
+
+        const maxSpeed = hopperHits > 0 ? 3.2 : 3.2 * (1 - 0.68 * liquidFrac);
+        const spdSq = obj.vx * obj.vx + obj.vy * obj.vy;
+        if (spdSq > maxSpeed * maxSpeed) {
+          const s = maxSpeed / Math.sqrt(spdSq);
+          obj.vx *= s;
+          obj.vy *= s;
+        }
+        if (obj.omega > 0.36) obj.omega = 0.36;
+        else if (obj.omega < -0.36) obj.omega = -0.36;
+
+        const prevX = obj.x;
+        const prevY = obj.y;
+        obj.x += obj.vx * dt;
+        obj.y += obj.vy * dt;
+        if (obj.omega !== 0) {
+          obj.angle += obj.omega * dt;
+          refreshCache(idx, obj);
+        }
+
+        // Barrera continua: el centro nunca atraviesa celdas sólidas en un subpaso
+        if (this.isRigidStaticCell(Math.floor(obj.x), Math.floor(obj.y))) {
+          let lo = 0;
+          let hi = 1;
+          for (let b = 0; b < 5; b++) {
+            const mid = (lo + hi) * 0.5;
+            const mx = prevX + (obj.x - prevX) * mid;
+            const my = prevY + (obj.y - prevY) * mid;
+            if (this.isRigidStaticCell(Math.floor(mx), Math.floor(my))) hi = mid;
+            else lo = mid;
+          }
+          obj.x = prevX + (obj.x - prevX) * lo;
+          obj.y = prevY + (obj.y - prevY) * lo;
+        }
+      }
+
+      // 2. Colisión estática + granular (solo despiertos)
+      for (let ai = 0; ai < awakeIdx.length; ai++) {
+        const idx = awakeIdx[ai];
+        staticPinned[idx] = 0;
+      }
+
+      for (let ai = 0; ai < awakeIdx.length; ai++) {
+        const idx = awakeIdx[ai];
+        const obj = activeObjs[idx];
+        if (obj.sleeping) continue;
+
+        const { perim } = this.getRigidLocalPoints(obj.w, obj.h);
+        const cos = rCos[idx];
+        const sin = rSin[idx];
+        const mass = Math.max(RIGID_DENSITY, obj.w * obj.h * RIGID_DENSITY);
+        const invMass = 1 / mass;
+        const inertia = Math.max(1.2, ((mass * (obj.w * obj.w + obj.h * obj.h)) / 12) * 1.25);
+        const invInertia = 1 / inertia;
+
+        const staticRes = this.projectRigidOutOfStatic(obj, false);
+        if (staticRes.hit) {
+          staticPinned[idx] = 1;
+          hadSupport[idx] = 1;
+        }
+
+        const contacts: RigidContact[] = [];
+        for (let k = 0; k < staticRes.contacts.length; k++) {
+          const sc = staticRes.contacts[k];
+          if (sc.isBelt) dynamicBlocked[idx] = 1;
+          contacts.push({
+            rx: sc.rx,
+            ry: sc.ry,
+            nx: sc.nx,
+            ny: sc.ny,
+            restitution: 0.02,
+            mu: sc.isBelt ? 0.92 : 0.72,
+            invOtherMass: 0,
+            beltVx: sc.beltVx,
+            beltVy: sc.beltVy,
+          });
+        }
+
+        let corrPosX = 0;
+        let corrNegX = 0;
+        let corrPosY = 0;
+        let corrNegY = 0;
+        const GRAN_SLOP = 0.014;
+
+        for (let k = 0; k < perim.length; k++) {
+          const pt = perim[k];
+          const rx = pt[0] * cos - pt[1] * sin;
+          const ry = pt[0] * sin + pt[1] * cos;
+          const px = obj.x + rx;
+          const py = obj.y + ry;
+          const gx = Math.floor(px);
+          const gy = Math.floor(py);
+          if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+          const ci = gy * W + gx;
+          const m = this.mat[ci];
+
+          if (sub === 0 && !isGrainMat(m) && !this.isRigidStaticCell(gx, gy)) {
+            const topGx = Math.floor(px - gdx * 0.9);
+            const topGy = Math.floor(py - gdy * 0.9);
+            if (topGx >= 0 && topGx < W && topGy >= 0 && topGy < H) {
+              const ti = topGy * W + topGx;
+              const tm = this.mat[ti];
+              if (
+                isGrainMat(tm) &&
+                this.vx[ti] * this.vx[ti] + this.vy[ti] * this.vy[ti] > 0.1156
+              ) {
+                const weight = tm === SNOW || tm === LEAVES ? 0.008 : 0.024;
+                const impX = this.vx[ti] * weight;
+                const impY = this.vy[ti] * weight;
+                obj.vx += impX * invMass;
+                obj.vy += impY * invMass;
+                obj.omega += (rx * impY - ry * impX) * invInertia;
+              }
+            }
+          }
+
+          if (isGrainMat(m)) {
+            const supX = gx + gdx;
+            const supY = gy + gdy;
+            const supportedBelow = isGranularCell(supX, supY);
+            let neighborCount = 0;
+            if (isGranularCell(gx, gy + 1)) neighborCount += 1;
+            if (isGranularCell(gx, gy - 1)) neighborCount += 1;
+            if (isGranularCell(gx + 1, gy)) neighborCount += 1;
+            if (isGranularCell(gx - 1, gy)) neighborCount += 1;
+            const settled = supportedBelow || neighborCount >= 2;
+
+            const norm = computeGridNormal(gx, gy, isGranularCell);
+            const nx = norm ? norm[0] : -gravX;
+            const ny = norm ? norm[1] : -gravY;
+
+            let pen =
+              Math.abs(ny) >= Math.abs(nx)
+                ? ny < 0 ? py - gy : gy + 1 - py
+                : nx < 0 ? px - gx : gx + 1 - px;
+            pen = Math.max(0, Math.min(settled ? 0.45 : 0.1, pen));
+
+            if (settled) {
+              hadSupport[idx] = 1;
+              if (pen > GRAN_SLOP) {
+                const pCorr = (pen - GRAN_SLOP) * 0.35;
+                if (nx > 0) corrPosX = Math.max(corrPosX, nx * pCorr);
+                else corrNegX = Math.max(corrNegX, -nx * pCorr);
+                if (ny > 0) corrPosY = Math.max(corrPosY, ny * pCorr);
+                else corrNegY = Math.max(corrNegY, -ny * pCorr);
+              }
+            }
+
+            const isFluffy = m === SNOW || m === LEAVES;
+            const invOtherMass = !settled ? 1.8 : isFluffy ? 0.15 : m === MIX ? 0.06 : 0;
+            contacts.push({
+              rx,
+              ry,
+              nx,
+              ny,
+              restitution: 0,
+              mu: isFluffy ? 0.55 : 0.86,
+              invOtherMass,
+              beltVx: 0,
+              beltVy: 0,
+            });
+          }
+        }
+
+        if (corrPosX > 0 || corrNegX > 0 || corrPosY > 0 || corrNegY > 0) {
+          obj.x += Math.min(0.9, corrPosX) - Math.min(0.9, corrNegX);
+          obj.y += Math.min(0.9, corrPosY) - Math.min(0.9, corrNegY);
+        }
+
+        const cLen = contacts.length;
+        if (cLen > 0) {
+          if (this.granJnBuf.length < cLen) {
+            this.granJnBuf = new Float64Array(cLen * 2);
+            this.granJtBuf = new Float64Array(cLen * 2);
+          }
+          const jnAcc = this.granJnBuf;
+          const jtAcc = this.granJtBuf;
+          for (let cIdx = 0; cIdx < cLen; cIdx++) {
+            jnAcc[cIdx] = 0;
+            jtAcc[cIdx] = 0;
+          }
+          const relax = cLen > 4 ? 0.85 : 1;
+          for (let it = 0; it < 4; it++) {
+            for (let cIdx = 0; cIdx < cLen; cIdx++) {
+              const c = contacts[cIdx];
+              const vpx = obj.vx - obj.omega * c.ry - c.beltVx;
+              const vpy = obj.vy + obj.omega * c.rx - c.beltVy;
+              const vn = vpx * c.nx + vpy * c.ny;
+
+              const rCrossN = c.rx * c.ny - c.ry * c.nx;
+              const kN = invMass + rCrossN * rCrossN * invInertia + c.invOtherMass;
+              const e = it === 0 && vn < -0.95 ? c.restitution : 0;
+              const djn = ((-(1 + e) * vn) / kN) * relax;
+              const prevJn = jnAcc[cIdx];
+              const nextJn = Math.max(0, prevJn + djn);
+              jnAcc[cIdx] = nextJn;
+              const applyJn = nextJn - prevJn;
+
+              if (applyJn !== 0) {
+                const impX = applyJn * c.nx;
+                const impY = applyJn * c.ny;
+                obj.vx += impX * invMass;
+                obj.vy += impY * invMass;
+                obj.omega += (c.rx * impY - c.ry * impX) * invInertia;
+              }
+
+              const vpx2 = obj.vx - obj.omega * c.ry - c.beltVx;
+              const vpy2 = obj.vy + obj.omega * c.rx - c.beltVy;
+              const tx = -c.ny;
+              const ty = c.nx;
+              const vt = vpx2 * tx + vpy2 * ty;
+              const rCrossT = c.rx * ty - c.ry * tx;
+              const kT = invMass + rCrossT * rCrossT * invInertia + c.invOtherMass;
+              const djt = (-vt / kT) * relax;
+              const isBelt = c.beltVx !== 0 || c.beltVy !== 0;
+              const maxFriction = c.mu * Math.max(nextJn, isBelt ? 0.18 * mass : 0);
+              const prevJt = jtAcc[cIdx];
+              const nextJt = Math.max(-maxFriction, Math.min(maxFriction, prevJt + djt));
+              jtAcc[cIdx] = nextJt;
+              const applyJt = nextJt - prevJt;
+
+              if (applyJt !== 0) {
+                const fImpX = applyJt * tx;
+                const fImpY = applyJt * ty;
+                obj.vx += fImpX * invMass;
+                obj.vy += fImpY * invMass;
+                obj.omega += (c.rx * fImpY - c.ry * fImpX) * invInertia;
+              }
+            }
+          }
+        }
+      }
+
+      // Actualizar cuadrantes para reflejar el movimiento del subpaso
+      this.rebuildRigidSpatialGrid(activeObjs);
+      nodeNext = this.rigidNodeNext;
+      nodeObj = this.rigidNodeObj;
+
+      // 3A. Impulsos de velocidad usando solo vecinos del cuadrante espacial
+      for (let idx = 0; idx < n; idx++) {
+        grounded[idx] = staticPinned[idx] === 1 || activeObjs[idx].sleeping ? 1 : 0;
+      }
+
+      for (let pass = 0; pass < 3; pass++) {
+        for (let ai = 0; ai < awakeIdx.length; ai++) {
+          const i = awakeIdx[ai];
+          const a = activeObjs[i];
+          const aEx = rEx[i] + 0.5;
+          const aEy = rEy[i] + 0.5;
+          const c0 = Math.max(0, Math.min(cols - 1, (a.x - aEx) >> 4));
+          const c1 = Math.max(0, Math.min(cols - 1, (a.x + aEx) >> 4));
+          const r0 = Math.max(0, Math.min(rows - 1, (a.y - aEy) >> 4));
+          const r1 = Math.max(0, Math.min(rows - 1, (a.y + aEy) >> 4));
+
+          this.rigidPairStampId += 1;
+          if (this.rigidPairStampId > 0x70000000) {
+            pairStamp.fill(0);
+            this.rigidPairStampId = 1;
+          }
+          const stamp = this.rigidPairStampId;
+
+          for (let r = r0; r <= r1; r++) {
+            const rowBase = r * cols;
+            for (let c = c0; c <= c1; c++) {
+              let node = cellHead[rowBase + c];
+              while (node !== -1) {
+                const j = nodeObj[node];
+                node = nodeNext[node];
+                if (j === i || pairStamp[j] === stamp) continue;
+                pairStamp[j] = stamp;
+                if (isAwake[j] === 1 && j < i) continue;
+
+                const b = activeObjs[j];
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const radSum = rRad[i] + rRad[j];
+                if (dx * dx + dy * dy > radSum * radSum) continue;
+                if (
+                  Math.abs(dx) > rEx[i] + rEx[j] + 0.01 ||
+                  Math.abs(dy) > rEy[i] + rEy[j] + 0.01
+                ) {
+                  continue;
+                }
+
+                if (!this.testRigidSAT(a, b, rCos[i], rSin[i], rCos[j], rSin[j])) continue;
+                const nx = this.satNx;
+                const ny = this.satNy;
+                const overlap = this.satOverlap;
+
+                const gravDot = nx * gravX + ny * gravY;
+                if (gravDot < -0.2) {
+                  hadSupport[j] = 1;
+                  if (grounded[i] === 1) grounded[j] = 1;
+                } else if (gravDot > 0.2) {
+                  hadSupport[i] = 1;
+                  if (grounded[j] === 1) grounded[i] = 1;
+                }
+
+                const relVx = b.vx - a.vx;
+                const relVy = b.vy - a.vy;
+                if (b.sleeping && (relVx * relVx + relVy * relVy > 0.0576 || overlap > 0.22)) {
+                  wakeBody(j);
+                }
+
+                this.resolveRigidPairVelocity(
+                  a,
+                  b,
+                  nx,
+                  ny,
+                  rCos[i],
+                  rSin[i],
+                  rCos[j],
+                  rSin[j],
+                  grounded[i] === 1 && gravDot < -0.2,
+                  grounded[j] === 1 && gravDot > 0.2
+                );
+              }
+            }
+          }
+        }
+      }
+
+      // 3B. Separación geométrica pura usando cuadrantes espaciales
+      for (let posPass = 0; posPass < 6; posPass++) {
+        for (let ai = 0; ai < awakeIdx.length; ai++) {
+          const i = awakeIdx[ai];
+          const a = activeObjs[i];
+          const aEx = rEx[i] + 0.5;
+          const aEy = rEy[i] + 0.5;
+          const c0 = Math.max(0, Math.min(cols - 1, (a.x - aEx) >> 4));
+          const c1 = Math.max(0, Math.min(cols - 1, (a.x + aEx) >> 4));
+          const r0 = Math.max(0, Math.min(rows - 1, (a.y - aEy) >> 4));
+          const r1 = Math.max(0, Math.min(rows - 1, (a.y + aEy) >> 4));
+
+          this.rigidPairStampId += 1;
+          if (this.rigidPairStampId > 0x70000000) {
+            pairStamp.fill(0);
+            this.rigidPairStampId = 1;
+          }
+          const stamp = this.rigidPairStampId;
+
+          for (let r = r0; r <= r1; r++) {
+            const rowBase = r * cols;
+            for (let c = c0; c <= c1; c++) {
+              let node = cellHead[rowBase + c];
+              while (node !== -1) {
+                const j = nodeObj[node];
+                node = nodeNext[node];
+                if (j === i || pairStamp[j] === stamp) continue;
+                pairStamp[j] = stamp;
+                if (isAwake[j] === 1 && j < i) continue;
+
+                const b = activeObjs[j];
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                const radSum = rRad[i] + rRad[j];
+                if (dx * dx + dy * dy > radSum * radSum) continue;
+                if (
+                  Math.abs(dx) > rEx[i] + rEx[j] + 0.01 ||
+                  Math.abs(dy) > rEy[i] + rEy[j] + 0.01
+                ) {
+                  continue;
+                }
+
+                if (!this.testRigidSAT(a, b, rCos[i], rSin[i], rCos[j], rSin[j])) continue;
+                const nx = this.satNx;
+                const ny = this.satNy;
+                const overlap = this.satOverlap;
+
+                const gravDot = nx * gravX + ny * gravY;
+                if (gravDot < -0.2) {
+                  hadSupport[j] = 1;
+                  if (grounded[i] === 1) grounded[j] = 1;
+                } else if (gravDot > 0.2) {
+                  hadSupport[i] = 1;
+                  if (grounded[j] === 1) grounded[i] = 1;
+                }
+
+                if (overlap <= PAIR_SLOP) continue;
+                if (b.sleeping && overlap > 0.22) {
+                  wakeBody(j);
+                }
+
+                const massA = Math.max(RIGID_DENSITY, a.w * a.h * RIGID_DENSITY);
+                const massB = Math.max(RIGID_DENSITY, b.w * b.h * RIGID_DENSITY);
+                let wA = a.sleeping ? 0 : 1 / massA;
+                let wB = b.sleeping ? 0 : 1 / massB;
+
+                if (staticPinned[i] === 1 && staticPinned[j] === 0) wA *= 0.04;
+                else if (grounded[i] === 1 && grounded[j] === 0 && gravDot < -0.15) wA *= 0.08;
+
+                if (staticPinned[j] === 1 && staticPinned[i] === 0) wB *= 0.04;
+                else if (grounded[j] === 1 && grounded[i] === 0 && gravDot > 0.15) wB *= 0.08;
+
+                const wSum = wA + wB;
+                if (wSum <= 0) continue;
+
+                const corr = Math.min(2.5, (overlap - PAIR_SLOP) * 0.8);
+                a.x -= nx * corr * (wA / wSum);
+                a.y -= ny * corr * (wA / wSum);
+                b.x += nx * corr * (wB / wSum);
+                b.y += ny * corr * (wB / wSum);
+              }
+            }
+          }
+        }
+
+        // Mantener muros sólidos inviolables en cada iteración de separación
+        for (let ai = 0; ai < awakeIdx.length; ai++) {
+          const idx = awakeIdx[ai];
+          const obj = activeObjs[idx];
+          if (obj.sleeping) continue;
+          const res = this.projectRigidOutOfStatic(obj, true);
+          if (res.hit) {
+            staticPinned[idx] = 1;
+            grounded[idx] = 1;
+            hadSupport[idx] = 1;
+            for (let k = 0; k < res.contacts.length; k++) {
+              const sc = res.contacts[k];
+              const vn = obj.vx * sc.nx + obj.vy * sc.ny;
+              if (vn < 0) {
+                obj.vx -= vn * sc.nx;
+                obj.vy -= vn * sc.ny;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Estabilización pesada, detección de movimiento y sueño rápido
+    let anyMoved = false;
+    for (let ai = 0; ai < awakeIdx.length; ai++) {
+      const idx = awakeIdx[ai];
+      const obj = activeObjs[idx];
+      obj.x = Math.max(0.5, Math.min(W - 0.5, obj.x));
+      obj.y = Math.max(0.5, Math.min(H - 0.5, obj.y));
+      if (obj.angle > Math.PI) obj.angle -= Math.PI * 2;
+      else if (obj.angle < -Math.PI) obj.angle += Math.PI * 2;
+
+      const dxNet = obj.x - startX[idx];
+      const dyNet = obj.y - startY[idx];
+      const dispSq = dxNet * dxNet + dyNet * dyNet;
+      const dAng = Math.abs(obj.angle - startAngle[idx]);
+      if (dispSq > 1e-6 || dAng > 1e-4) {
+        anyMoved = true;
+      }
+
+      if (obj.sleeping) continue;
+
+      const speedSq = obj.vx * obj.vx + obj.vy * obj.vy;
+      const angTip = Math.abs(obj.omega) * Math.max(obj.w, obj.h) * 0.5;
+
+      if (hadSupport[idx] && !dynamicBlocked[idx]) {
+        if (speedSq < 0.03 && angTip < 0.06) {
+          obj.vx *= 0.65;
+          obj.vy *= 0.65;
+          obj.omega *= 0.6;
+        }
+        const nearZeroVel = speedSq < 0.011 && angTip < 0.036;
+        const trappedStatic = dispSq < 0.032 * 0.032 && dAng < 0.012 && speedSq < 0.06 && angTip < 0.08;
+        if (nearZeroVel || trappedStatic) {
+          obj.vx *= 0.28;
+          obj.vy *= 0.28;
+          obj.omega *= 0.28;
+          obj.sleepTimer += 1;
+          if (obj.sleepTimer >= 4) {
+            obj.sleeping = true;
+            obj.vx = 0;
+            obj.vy = 0;
+            obj.omega = 0;
+          }
+        } else {
+          obj.sleepTimer = 0;
+        }
+      } else {
+        obj.sleepTimer = 0;
+      }
+    }
+
+    if (anyMoved || this.rigidMaskDirty) {
+      this.rigidMaskDirty = true;
+      this.rebuildRigidMask();
+      this.displaceParticlesFromRigid(!this.rigidForceFullDisplace);
+    } else if (this.rigidForceFullDisplace) {
+      this.displaceParticlesFromRigid(false);
+    }
+  }
+
+  private testRigidSAT(
+    a: RigidObject,
+    b: RigidObject,
+    ca: number,
+    sa: number,
+    cb: number,
+    sb: number
+  ): boolean {
+    const haw = a.w * 0.5;
+    const hah = a.h * 0.5;
+    const hbw = b.w * 0.5;
+    const hbh = b.h * 0.5;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+
+    let minOverlap = Infinity;
+    let bestNx = 0;
+    let bestNy = 0;
+
+    // Eje 0: (ca, sa)
+    {
+      const pB = Math.abs(ca * cb + sa * sb) * hbw + Math.abs(-ca * sb + sa * cb) * hbh;
+      const d = dx * ca + dy * sa;
+      const ov = haw + pB - Math.abs(d);
+      if (ov <= 0) return false;
+      minOverlap = ov;
+      const s = d >= 0 ? 1 : -1;
+      bestNx = ca * s;
+      bestNy = sa * s;
+    }
+    // Eje 1: (-sa, ca)
+    {
+      const pB = Math.abs(-sa * cb + ca * sb) * hbw + Math.abs(sa * sb + ca * cb) * hbh;
+      const d = -dx * sa + dy * ca;
+      const ov = hah + pB - Math.abs(d);
+      if (ov <= 0) return false;
+      if (ov < minOverlap) {
+        minOverlap = ov;
+        const s = d >= 0 ? 1 : -1;
+        bestNx = -sa * s;
+        bestNy = ca * s;
+      }
+    }
+    // Eje 2: (cb, sb)
+    {
+      const pA = Math.abs(cb * ca + sb * sa) * haw + Math.abs(-cb * sa + sb * ca) * hah;
+      const d = dx * cb + dy * sb;
+      const ov = pA + hbw - Math.abs(d);
+      if (ov <= 0) return false;
+      if (ov < minOverlap) {
+        minOverlap = ov;
+        const s = d >= 0 ? 1 : -1;
+        bestNx = cb * s;
+        bestNy = sb * s;
+      }
+    }
+    // Eje 3: (-sb, cb)
+    {
+      const pA = Math.abs(-sb * ca + cb * sa) * haw + Math.abs(sb * sa + cb * ca) * hah;
+      const d = -dx * sb + dy * cb;
+      const ov = pA + hbh - Math.abs(d);
+      if (ov <= 0) return false;
+      if (ov < minOverlap) {
+        minOverlap = ov;
+        const s = d >= 0 ? 1 : -1;
+        bestNx = -sb * s;
+        bestNy = cb * s;
+      }
+    }
+
+    this.satOverlap = minOverlap;
+    this.satNx = bestNx;
+    this.satNy = bestNy;
+    return true;
+  }
+
+  private resolveRigidPairVelocity(
+    a: RigidObject,
+    b: RigidObject,
+    bestNx: number,
+    bestNy: number,
+    ca: number,
+    sa: number,
+    cb: number,
+    sb: number,
+    aResist: boolean,
+    bResist: boolean
+  ): void {
+    const RIGID_DENSITY = 2.8;
+    const massA = Math.max(RIGID_DENSITY, a.w * a.h * RIGID_DENSITY);
+    const massB = Math.max(RIGID_DENSITY, b.w * b.h * RIGID_DENSITY);
+    const baseInvMassA = 1 / massA;
+    const baseInvMassB = 1 / massB;
+    const invMassA = a.sleeping ? 0 : aResist && !bResist ? baseInvMassA * 0.08 : baseInvMassA;
+    const invMassB = b.sleeping ? 0 : bResist && !aResist ? baseInvMassB * 0.08 : baseInvMassB;
+    const invSum = invMassA + invMassB;
+    if (invSum <= 0) return;
+
+    const inertiaA = Math.max(1.2, ((massA * (a.w * a.w + a.h * a.h)) / 12) * 1.25);
+    const inertiaB = Math.max(1.2, ((massB * (b.w * b.w + b.h * b.h)) / 12) * 1.25);
+    const invInertiaA = a.sleeping ? 0 : aResist && !bResist ? (1 / inertiaA) * 0.14 : 1 / inertiaA;
+    const invInertiaB = b.sleeping ? 0 : bResist && !aResist ? (1 / inertiaB) * 0.14 : 1 / inertiaB;
+
+    const haw = a.w * 0.5;
+    const hah = a.h * 0.5;
+    const hbw = b.w * 0.5;
+    const hbh = b.h * 0.5;
+    const cxArr = this.contactXBuf;
+    const cyArr = this.contactYBuf;
+    let cCount = 0;
+    const tol = 0.09;
+    const limBw = hbw + tol;
+    const limBh = hbh + tol;
+    const limAw = haw + tol;
+    const limAh = hah + tol;
+
+    for (let corner = 0; corner < 4; corner++) {
+      const sx = corner === 0 || corner === 3 ? -1 : 1;
+      const sy = corner < 2 ? -1 : 1;
+      const ax = a.x + sx * haw * ca - sy * hah * sa;
+      const ay = a.y + sx * haw * sa + sy * hah * ca;
+      const rxb = ax - b.x;
+      const ryb = ay - b.y;
+      if (Math.abs(rxb * cb + ryb * sb) <= limBw && Math.abs(-rxb * sb + ryb * cb) <= limBh) {
+        cxArr[cCount] = ax;
+        cyArr[cCount] = ay;
+        cCount += 1;
+      }
+
+      const bx = b.x + sx * hbw * cb - sy * hbh * sb;
+      const by = b.y + sx * hbw * sb + sy * hbh * cb;
+      const rxa = bx - a.x;
+      const rya = by - a.y;
+      if (Math.abs(rxa * ca + rya * sa) <= limAw && Math.abs(-rxa * sa + rya * ca) <= limAh) {
+        cxArr[cCount] = bx;
+        cyArr[cCount] = by;
+        cCount += 1;
+      }
+    }
+
+    if (cCount === 0) {
+      cxArr[0] = (a.x + b.x) * 0.5;
+      cyArr[0] = (a.y + b.y) * 0.5;
+      cCount = 1;
+    }
+
+    const tx = -bestNy;
+    const ty = bestNx;
+    const jnAcc = this.contactJnBuf;
+    const jtAcc = this.contactJtBuf;
+    for (let k = 0; k < cCount; k++) {
+      jnAcc[k] = 0;
+      jtAcc[k] = 0;
+    }
+    const relax = cCount > 2 ? 0.85 : 1;
+
+    for (let it = 0; it < 4; it++) {
+      for (let cIdx = 0; cIdx < cCount; cIdx++) {
+        const cx = cxArr[cIdx];
+        const cy = cyArr[cIdx];
+        const rAx = cx - a.x;
+        const rAy = cy - a.y;
+        const rBx = cx - b.x;
+        const rBy = cy - b.y;
+
+        const rvx = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
+        const rvy = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
+        const vn = rvx * bestNx + rvy * bestNy;
+
+        const rACrossN = rAx * bestNy - rAy * bestNx;
+        const rBCrossN = rBx * bestNy - rBy * bestNx;
+        const kN = invSum + rACrossN * rACrossN * invInertiaA + rBCrossN * rBCrossN * invInertiaB;
+        const e = it === 0 && vn < -0.95 ? 0.02 : 0;
+        const djn = ((-(1 + e) * vn) / kN) * relax;
+        const prevJn = jnAcc[cIdx];
+        const nextJn = Math.max(0, prevJn + djn);
+        jnAcc[cIdx] = nextJn;
+        const applyJn = nextJn - prevJn;
+
+        if (applyJn !== 0) {
+          const impX = applyJn * bestNx;
+          const impY = applyJn * bestNy;
+          a.vx -= impX * invMassA;
+          a.vy -= impY * invMassA;
+          a.omega -= (rAx * impY - rAy * impX) * invInertiaA;
+          b.vx += impX * invMassB;
+          b.vy += impY * invMassB;
+          b.omega += (rBx * impY - rBy * impX) * invInertiaB;
+        }
+
+        const rvx2 = (b.vx - b.omega * rBy) - (a.vx - a.omega * rAy);
+        const rvy2 = (b.vy + b.omega * rBx) - (a.vy + a.omega * rAx);
+        const vt = rvx2 * tx + rvy2 * ty;
+        const rACrossT = rAx * ty - rAy * tx;
+        const rBCrossT = rBx * ty - rBy * tx;
+        const kT = invSum + rACrossT * rACrossT * invInertiaA + rBCrossT * rBCrossT * invInertiaB;
+        const djt = (-vt / kT) * relax;
+        const maxF = 0.78 * nextJn;
+        const prevJt = jtAcc[cIdx];
+        const nextJt = Math.max(-maxF, Math.min(maxF, prevJt + djt));
+        jtAcc[cIdx] = nextJt;
+        const applyJt = nextJt - prevJt;
+
+        if (applyJt !== 0) {
+          const fX = applyJt * tx;
+          const fY = applyJt * ty;
+          a.vx -= fX * invMassA;
+          a.vy -= fY * invMassA;
+          a.omega -= (rAx * fY - rAy * fX) * invInertiaA;
+          b.vx += fX * invMassB;
+          b.vy += fY * invMassB;
+          b.omega += (rBx * fY - rBy * fX) * invInertiaB;
+        }
+      }
+    }
   }
 
   private stepSimulation(): void {
@@ -7001,7 +11230,7 @@ export class SandEngine {
       }
     }
 
-    if (isHoldingHand && cursorX !== null && cursorY !== null && this.held.length > 0) {
+    if (!this.slimeActive && isHoldingHand && cursorX !== null && cursorY !== null && this.held.length > 0) {
       const s = Math.max(1, Math.round(toolSize));
       const { left, top } = SandEngine.getSquareOrigin(cursorX, cursorY, s);
       const centerX = left + (s - 1) / 2;
@@ -7032,7 +11261,9 @@ export class SandEngine {
         data[p + 3] = 255;
       }
     }
+    this.renderTerrainLighting();
     this.renderTerrainEffects();
     this.renderLasers();
+    this.renderSlime();
   }
 }

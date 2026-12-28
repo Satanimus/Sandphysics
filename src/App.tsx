@@ -5,11 +5,12 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Download,
   Droplets,
   Flame,
   Hand,
   Pause,
-  Pickaxe,
   Play,
   RotateCcw,
   Rows3,
@@ -19,20 +20,28 @@ import {
   Leaf,
   Gem,
   FlaskConical,
-  Square,
   StepForward,
+  Undo2,
+  Upload,
+  X,
   ZoomIn,
 } from 'lucide-react';
-import { SandCanvas } from './components/SandCanvas';
+import { SandCanvas, type SandCanvasIO } from './components/SandCanvas';
+import { decodeLevel } from './sim/levelCodec';
 import { TERRAIN_LIFE, SAND, SNOW, MIX, LEAVES, COAL, COMPOST, WATER, OIL, LAVA, ACID, STEAM, GAS } from './sim/sandEngine';
 import {
+  DEFAULT_BRUSH_SIZE,
+  DEFAULT_EXACT_BRUSH_SIZE,
   DEFAULT_GRID_HEIGHT,
   DEFAULT_GRID_WIDTH,
+  DEFAULT_OBJECT_HEIGHT,
+  DEFAULT_OBJECT_WIDTH,
   MAX_GRID_SIZE,
+  MAX_OBJECT_SIZE,
   MAX_TOOL_SIZE,
   MIN_GRID_SIZE,
+  MIN_OBJECT_SIZE,
   MIN_TOOL_SIZE,
-  SIZE_PRESETS,
   TILE_SIZE,
   type FilterElement,
   type HopperMode,
@@ -62,7 +71,7 @@ const TOOLBAR_MODE_OPTIONS: { id: ToolbarMode; label: string }[] = [
 const TOOL_OPTIONS: ToolOption[] = [
   { id: 'block', label: 'Bloque', keyHint: '2', description: 'Barrera sólida fija de 5 × 5 px' },
   { id: 'laser', label: 'Láser', keyHint: 'L', description: 'Clic: encender. Arrastrar: apuntar. Rompe terreno' },
-  { id: 'terrain', label: 'Terreno', keyHint: 'T', description: 'Bloque de 5 × 5 px que se rompe con la picota' },
+  { id: 'terrain', label: 'Terreno', keyHint: 'T', description: 'Bloque de 5 × 5 px que se rompe con el taladro' },
   { id: 'hopper', label: 'Tolva', keyHint: '4', description: 'Arrastra para trazar el recorrido; mueve sólidos, líquidos o gases' },
   { id: 'conveyor', label: 'Cinta', keyHint: '3', description: 'Cinta fija 5 × 5 px; arrastra para darle dirección y opcionalmente filtra elementos' },
   { id: 'emitter', label: 'AB', keyHint: 'A', description: 'Agujero blanco: crea sin parar el elemento elegido' },
@@ -80,16 +89,17 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'compost', label: 'Compost', keyHint: '5', description: 'Granos verde oscuro que caen pesados como el carbón' },
   { id: 'acid', label: 'Ácido', keyHint: 'I', description: 'Disuelve partículas y se convierte en gas' },
   { id: 'gas', label: 'Gas', keyHint: 'G', description: 'Sube, se acumula y estalla con fuego o lava' },
-  { id: 'hand', label: 'Mano', keyHint: '0', description: 'Recoge y mueve elementos sueltos' },
-  { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra bloques, elementos o ambos' },
-  { id: 'pickaxe', label: 'Picota', keyHint: 'Q', description: 'Mantén pulsado sobre un terreno para romperlo' },
+  { id: 'hand', label: 'Mano', keyHint: '0', description: 'Recoge y mueve elementos sueltos y objetos' },
+  { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra bloques, elementos y objetos' },
+  { id: 'drill', label: 'Taladro', keyHint: 'Q', description: 'Pulsa o mantén pulsado sobre un terreno para perforarlo' },
+  { id: 'object', label: 'Objeto', keyHint: 'J', description: 'Clic: crea un bloque rígido físico (peso de arena)' },
 ];
 
 const BLOCK_TOOL_IDS: ToolMode[] = ['block', 'terrain', 'laser', 'hopper', 'conveyor', 'emitter', 'sink', 'portal'];
 const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'compost'];
 const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'acid'];
 const GAS_ELEMENT_IDS: ToolMode[] = ['steam', 'gas'];
-const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'pickaxe'];
+const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'object'];
 
 const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'sand', label: 'Arena', color: '#e5b869' },
@@ -210,8 +220,17 @@ function ToolIcon({
       </svg>
     );
   }
-  if (tool === 'pickaxe') {
-    return <Pickaxe className={className} strokeWidth={1.8} />;
+  if (tool === 'drill') {
+    return (
+      <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+        <g transform="translate(12 12) rotate(-45)">
+          <rect x="-9.2" y="-5.6" width="3.8" height="11.2" rx="0.9" fill="#5e6570" stroke="#181a1f" strokeWidth="1.2" />
+          <path d="M-5.6 -7.8 L14.2 0 L-5.6 7.8 Z" fill="#9ea6b2" stroke="#181a1f" strokeWidth="1.2" strokeLinejoin="round" />
+          <path d="M-3.8 -6.2 L-1.1 5.2 M-0.2 -5.0 L2.3 4.1 M3.4 -3.7 L5.7 2.9 M7.0 -2.3 L9.0 1.7" stroke="#262b33" strokeWidth="1.5" strokeLinecap="round" />
+          <path d="M-4.4 -5.4 L11.8 -0.2" stroke="#e8eef6" strokeWidth="1.15" strokeLinecap="round" opacity="0.9" />
+        </g>
+      </svg>
+    );
   }
   if (tool === 'conveyor') {
     if (filterElements.length === 0) {
@@ -349,6 +368,16 @@ function ToolIcon({
   if (tool === 'acid') return <FlaskConical className={className} aria-hidden="true" />;
   if (tool === 'gas') return <CloudShape className={className} color="#9fd62a" />;
   if (tool === 'hand') return <Hand className={className} aria-hidden="true" />;
+  if (tool === 'object') {
+    return (
+      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
+        <g transform="rotate(-18 8 8)">
+          <rect x="2.5" y="4.5" width="11" height="7" fill="#e2b46d" stroke="#8f6324" strokeWidth="1.2" />
+          <path d="M3.1 5.1H12.9" stroke="#fff0cd" strokeWidth="1" opacity="0.7" />
+        </g>
+      </svg>
+    );
+  }
   const [left, right] = ERASE_OPTIONS.map((opt) =>
     eraseTargets.includes(opt.id) ? opt.color : ERASE_OPTIONS.find((o) => eraseTargets.includes(o.id))!.color
   );
@@ -382,6 +411,7 @@ function getActiveToolStyle(id: ToolMode): string {
   if (id === 'conveyor') return 'bg-[#2a2d32] text-[#f2ece1] border-[#9298a2]';
   if (id === 'hopper') return 'bg-[#7d8590] text-[#111316] border-[#a6aeb8]';
   if (id === 'eraser') return 'bg-[#26272b] text-[#f2ece1] border-[#9aa0aa]';
+  if (id === 'object') return 'bg-[#e5a94c] text-[#17130d] border-[#f5d08a]';
   return 'bg-[#e5a94c] text-[#17130d] border-[#e5a94c]';
 }
 
@@ -390,10 +420,13 @@ export default function App() {
   const [gridHeight, setGridHeight] = useState(DEFAULT_GRID_HEIGHT);
   const [widthInput, setWidthInput] = useState(String(DEFAULT_GRID_WIDTH));
   const [heightInput, setHeightInput] = useState(String(DEFAULT_GRID_HEIGHT));
+  const [editingGridSize, setEditingGridSize] = useState(false);
 
   const [tool, setTool] = useState<ToolMode | null>('sand');
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoBar, setShowInfoBar] = useState(false);
+  const [terrainLighting, setTerrainLighting] = useState(true);
+  const [slimeActive, setSlimeActive] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
   const [showLabels, setShowLabels] = useState(false);
   // En PC (ratón) la barra empieza en horizontal
@@ -418,13 +451,29 @@ export default function App() {
   const [eraseTargets, setEraseTargets] = useState<EraseTarget[]>(['blocks', 'elements']);
   const [eraserMenuOpen, setEraserMenuOpen] = useState(false);
   const eraserWrapRef = useRef<HTMLDivElement | null>(null);
+  const [eraserSizeMode, setEraserSizeMode] = useState<'default' | 'exact'>('default');
+  const [eraserExactSize, setEraserExactSize] = useState(DEFAULT_EXACT_BRUSH_SIZE);
+  const [eraserExactInput, setEraserExactInput] = useState(String(DEFAULT_EXACT_BRUSH_SIZE));
+  const [handMenuOpen, setHandMenuOpen] = useState(false);
+  const handWrapRef = useRef<HTMLDivElement | null>(null);
+  const DEFAULT_HAND_SIZE = 10;
+  const DEFAULT_HAND_EXACT_SIZE = 5;
+  const [handSizeMode, setHandSizeMode] = useState<'default' | 'exact'>('default');
+  const [handExactSize, setHandExactSize] = useState(DEFAULT_HAND_EXACT_SIZE);
+  const [handExactInput, setHandExactInput] = useState(String(DEFAULT_HAND_EXACT_SIZE));
+  const [objectMenuOpen, setObjectMenuOpen] = useState(false);
+  const objectWrapRef = useRef<HTMLDivElement | null>(null);
+  const [objectWidth, setObjectWidth] = useState(DEFAULT_OBJECT_WIDTH);
+  const [objectHeight, setObjectHeight] = useState(DEFAULT_OBJECT_HEIGHT);
+  const [objectWidthInput, setObjectWidthInput] = useState(String(DEFAULT_OBJECT_WIDTH));
+  const [objectHeightInput, setObjectHeightInput] = useState(String(DEFAULT_OBJECT_HEIGHT));
   const [hopperMenuOpen, setHopperMenuOpen] = useState(false);
   const hopperWrapRef = useRef<HTMLDivElement | null>(null);
-  const [sizeMenuOpen, setSizeMenuOpen] = useState(false);
-  const sizeWrapRef = useRef<HTMLDivElement | null>(null);
-  const [toolSize, setToolSize] = useState(10);
+  const toolHoldTimerRef = useRef<number | null>(null);
+  const toolHoldStartRef = useRef<{ id: ToolMode; x: number; y: number } | null>(null);
+  const toolSuppressClickRef = useRef<ToolMode | null>(null);
+  const toolLastClickRef = useRef<{ id: ToolMode; time: number } | null>(null);
   const [background, setBackground] = useState<RGB>([0, 50, 60]);
-  const [sizeInput, setSizeInput] = useState('10');
   const [paused, setPaused] = useState(false);
   const [gravityAngle, setGravityAngle] = useState(0);
   const [gravityDragging, setGravityDragging] = useState(false);
@@ -436,6 +485,16 @@ export default function App() {
   const [stepToken, setStepToken] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [zoomResetToken, setZoomResetToken] = useState(0);
+  const [undoToken, setUndoToken] = useState(0);
+  const [undoCount, setUndoCount] = useState(0);
+  const canvasIoRef = useRef<SandCanvasIO | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [ioDialog, setIoDialog] = useState<'export' | 'import' | null>(null);
+  const [exportText, setExportText] = useState('');
+  const [exportCopied, setExportCopied] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [hasInteracted, setHasInteracted] = useState(false);
   const [stats, setStats] = useState<SimStats>({
     sandCount: 0,
@@ -461,69 +520,125 @@ export default function App() {
     heldCount: 0,
   });
 
-  const isHandOrEraser = tool === 'hand' || tool === 'eraser';
+  const handSize = handSizeMode === 'default' ? DEFAULT_HAND_SIZE : handExactSize;
+  const eraserSize = eraserSizeMode === 'default' ? DEFAULT_BRUSH_SIZE : eraserExactSize;
 
   const clampGrid = (n: number) => Math.max(MIN_GRID_SIZE, Math.min(MAX_GRID_SIZE, Math.round(n)));
 
   const handleWidthInputChange = (raw: string) => {
+    setEditingGridSize(true);
     setWidthInput(raw);
-    const parsed = parseInt(raw, 10);
-    if (!Number.isNaN(parsed) && parsed >= MIN_GRID_SIZE && parsed <= MAX_GRID_SIZE) {
-      setGridWidth(parsed);
-    }
-  };
-
-  const handleWidthCommit = () => {
-    const parsed = parseInt(widthInput, 10);
-    if (Number.isNaN(parsed)) {
-      setWidthInput(String(gridWidth));
-      return;
-    }
-    const clamped = clampGrid(parsed);
-    setGridWidth(clamped);
-    setWidthInput(String(clamped));
   };
 
   const handleHeightInputChange = (raw: string) => {
+    setEditingGridSize(true);
     setHeightInput(raw);
-    const parsed = parseInt(raw, 10);
-    if (!Number.isNaN(parsed) && parsed >= MIN_GRID_SIZE && parsed <= MAX_GRID_SIZE) {
-      setGridHeight(parsed);
+  };
+
+  const handleApplyGridSize = () => {
+    const parsedW = parseInt(widthInput, 10);
+    const parsedH = parseInt(heightInput, 10);
+    const nextW = Number.isNaN(parsedW) ? gridWidth : clampGrid(parsedW);
+    const nextH = Number.isNaN(parsedH) ? gridHeight : clampGrid(parsedH);
+    setGridWidth(nextW);
+    setGridHeight(nextH);
+    setWidthInput(String(nextW));
+    setHeightInput(String(nextH));
+    setEditingGridSize(false);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
     }
   };
 
-  const handleHeightCommit = () => {
-    const parsed = parseInt(heightInput, 10);
-    if (Number.isNaN(parsed)) {
-      setHeightInput(String(gridHeight));
-      return;
-    }
-    const clamped = clampGrid(parsed);
-    setGridHeight(clamped);
-    setHeightInput(String(clamped));
+  const handleGridSizeBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (nextTarget && e.currentTarget.contains(nextTarget)) return;
+    setEditingGridSize(false);
+    setWidthInput(String(gridWidth));
+    setHeightInput(String(gridHeight));
   };
 
-  const applyToolSize = useCallback((next: number) => {
-    const clamped = Math.max(MIN_TOOL_SIZE, Math.min(MAX_TOOL_SIZE, Math.round(next)));
-    setToolSize(clamped);
-    setSizeInput(String(clamped));
-  }, []);
+  const clampBrushSize = (n: number) => Math.max(MIN_TOOL_SIZE, Math.min(MAX_TOOL_SIZE, Math.round(n)));
 
-  const handleSizeInputChange = (raw: string) => {
-    setSizeInput(raw);
+  const handleHandExactChange = (raw: string) => {
+    setHandSizeMode('exact');
+    setHandExactInput(raw);
     const parsed = parseInt(raw, 10);
     if (!Number.isNaN(parsed) && parsed >= MIN_TOOL_SIZE && parsed <= MAX_TOOL_SIZE) {
-      setToolSize(parsed);
+      setHandExactSize(parsed);
     }
   };
 
-  const handleSizeInputBlur = () => {
-    const parsed = parseInt(sizeInput, 10);
+  const handleHandExactBlur = () => {
+    const parsed = parseInt(handExactInput, 10);
     if (Number.isNaN(parsed)) {
-      setSizeInput(String(toolSize));
+      setHandExactInput(String(handExactSize));
       return;
     }
-    applyToolSize(parsed);
+    const clamped = clampBrushSize(parsed);
+    setHandExactSize(clamped);
+    setHandExactInput(String(clamped));
+  };
+
+  const handleEraserExactChange = (raw: string) => {
+    setEraserSizeMode('exact');
+    setEraserExactInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= MIN_TOOL_SIZE && parsed <= MAX_TOOL_SIZE) {
+      setEraserExactSize(parsed);
+    }
+  };
+
+  const handleEraserExactBlur = () => {
+    const parsed = parseInt(eraserExactInput, 10);
+    if (Number.isNaN(parsed)) {
+      setEraserExactInput(String(eraserExactSize));
+      return;
+    }
+    const clamped = clampBrushSize(parsed);
+    setEraserExactSize(clamped);
+    setEraserExactInput(String(clamped));
+  };
+
+  const clampObjectSize = (value: number) =>
+    Math.max(MIN_OBJECT_SIZE, Math.min(MAX_OBJECT_SIZE, Math.round(value)));
+
+  const handleObjectWidthChange = (raw: string) => {
+    setObjectWidthInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= MIN_OBJECT_SIZE && parsed <= MAX_OBJECT_SIZE) {
+      setObjectWidth(parsed);
+    }
+  };
+
+  const handleObjectWidthBlur = () => {
+    const parsed = parseInt(objectWidthInput, 10);
+    if (Number.isNaN(parsed)) {
+      setObjectWidthInput(String(objectWidth));
+      return;
+    }
+    const clamped = clampObjectSize(parsed);
+    setObjectWidth(clamped);
+    setObjectWidthInput(String(clamped));
+  };
+
+  const handleObjectHeightChange = (raw: string) => {
+    setObjectHeightInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= MIN_OBJECT_SIZE && parsed <= MAX_OBJECT_SIZE) {
+      setObjectHeight(parsed);
+    }
+  };
+
+  const handleObjectHeightBlur = () => {
+    const parsed = parseInt(objectHeightInput, 10);
+    if (Number.isNaN(parsed)) {
+      setObjectHeightInput(String(objectHeight));
+      return;
+    }
+    const clamped = clampObjectSize(parsed);
+    setObjectHeight(clamped);
+    setObjectHeightInput(String(clamped));
   };
 
   const handleReset = useCallback(() => {
@@ -538,6 +653,96 @@ export default function App() {
     setPaused(true);
     setStepToken((n) => n + 1);
   }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoToken((n) => n + 1);
+  }, []);
+
+  const openExportDialog = useCallback(() => {
+    setExportText(canvasIoRef.current?.exportText() ?? '');
+    setExportCopied(false);
+    setShowSettings(false);
+    setIoDialog('export');
+  }, []);
+
+  const handleCopyExport = useCallback(async () => {
+    if (!exportText) return;
+    try {
+      await navigator.clipboard.writeText(exportText);
+      setExportCopied(true);
+      window.setTimeout(() => setExportCopied(false), 1800);
+    } catch {
+      setExportCopied(false);
+    }
+  }, [exportText]);
+
+  const handleDownloadExport = useCallback(() => {
+    if (!exportText) return;
+    const blob = new Blob([exportText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'sandphysics.txt';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [exportText]);
+
+  const openImportDialog = useCallback(() => {
+    setImportError(null);
+    setImportNotice(null);
+    setShowSettings(false);
+    setIoDialog('import');
+  }, []);
+
+  const applyImportText = useCallback((raw: string) => {
+    const result = decodeLevel(raw);
+    if (!result.ok) {
+      setImportError(result.error);
+      setImportNotice(null);
+      return;
+    }
+    const { data, warnings } = result;
+    const nextW = Math.max(MIN_GRID_SIZE, Math.min(MAX_GRID_SIZE, data.cols * TILE_SIZE));
+    const nextH = Math.max(MIN_GRID_SIZE, Math.min(MAX_GRID_SIZE, data.rows * TILE_SIZE));
+    setGridWidth(nextW);
+    setGridHeight(nextH);
+    setWidthInput(String(nextW));
+    setHeightInput(String(nextH));
+    if (Number.isFinite(data.gravityAngle)) {
+      const deg = Math.round(data.gravityAngle);
+      setGravityAngle(deg);
+      const rad = (deg * Math.PI) / 180;
+      gravSmoothRef.current = { gx: Math.sin(rad), gy: Math.cos(rad), initialized: true };
+    }
+    canvasIoRef.current?.importData(data, nextW, nextH);
+    setImportError(null);
+    if (warnings.length > 0) {
+      setImportNotice(`Cargado con ${warnings.length} aviso${warnings.length === 1 ? '' : 's'} (códigos ignorados).`);
+    } else {
+      setIoDialog(null);
+      setImportText('');
+      setImportNotice(null);
+    }
+  }, []);
+
+  const handleImportFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        setImportText(text);
+        setImportError(null);
+        setImportNotice(null);
+      } catch {
+        setImportError('No se pudo leer el archivo.');
+      }
+    },
+    []
+  );
 
   const computeDragGravityAngle = (dx: number, dy: number): number => {
     let deg = Math.round((Math.atan2(dx, dy) * 180) / Math.PI);
@@ -783,65 +988,48 @@ export default function App() {
     setHasInteracted(true);
   }, []);
 
-  const handleSelectTool = useCallback(
-    (id: ToolMode) => {
-      setSizeMenuOpen(false);
-      setTerrainMenuOpen(id === 'terrain' && tool !== 'terrain');
-      if (id === 'eraser') {
-        setTool(tool === 'eraser' ? null : 'eraser');
-        setEraserMenuOpen(tool !== 'eraser');
-        setEmitterMenuOpen(false);
-        setFilterMenuOpen(false);
-        setHopperMenuOpen(false);
-        return;
-      }
-      setEraserMenuOpen(false);
-      if (id === 'emitter') {
-        setTool(tool === 'emitter' ? null : 'emitter');
-        setEmitterMenuOpen(tool !== 'emitter');
-        setFilterMenuOpen(false);
-        setHopperMenuOpen(false);
-        return;
-      }
-      setEmitterMenuOpen(false);
-      if (id === 'conveyor') {
-        if (tool === 'conveyor') {
-          setTool(null);
-          setFilterMenuOpen(false);
-        } else {
-          setTool('conveyor');
-          setFilterMenuOpen(true);
-          setHopperMenuOpen(false);
-        }
-        return;
-      }
-
-      if (id === 'hopper') {
-        if (tool === 'hopper') {
-          setTool(null);
-          setHopperMenuOpen(false);
-        } else {
-          setTool('hopper');
-          setHopperMenuOpen(true);
-          setFilterMenuOpen(false);
-        }
-        return;
-      }
-
-      setTool((current) => (current === id ? null : id));
-      setFilterMenuOpen(false);
-      setHopperMenuOpen(false);
-    },
-    [tool]
-  );
-
-  const handleToggleSizeMenu = useCallback(() => {
+  const closeAllToolMenus = useCallback(() => {
+    setTerrainMenuOpen(false);
+    setHandMenuOpen(false);
     setEraserMenuOpen(false);
+    setObjectMenuOpen(false);
     setEmitterMenuOpen(false);
     setFilterMenuOpen(false);
     setHopperMenuOpen(false);
-    setSizeMenuOpen((open) => !open);
   }, []);
+
+  const openToolMenu = useCallback(
+    (id: ToolMode) => {
+      closeAllToolMenus();
+      setTool(id);
+      if (id === 'terrain') setTerrainMenuOpen(true);
+      else if (id === 'hand') setHandMenuOpen(true);
+      else if (id === 'eraser') setEraserMenuOpen(true);
+      else if (id === 'object') setObjectMenuOpen(true);
+      else if (id === 'emitter') setEmitterMenuOpen(true);
+      else if (id === 'conveyor') setFilterMenuOpen(true);
+      else if (id === 'hopper') setHopperMenuOpen(true);
+    },
+    [closeAllToolMenus]
+  );
+
+  const handleSelectTool = useCallback(
+    (id: ToolMode) => {
+      closeAllToolMenus();
+      setTool((current) => (current === id ? null : id));
+    },
+    [closeAllToolMenus]
+  );
+
+  const clearToolHoldTimer = useCallback(() => {
+    if (toolHoldTimerRef.current !== null) {
+      window.clearTimeout(toolHoldTimerRef.current);
+      toolHoldTimerRef.current = null;
+    }
+    toolHoldStartRef.current = null;
+  }, []);
+
+  useEffect(() => clearToolHoldTimer, [clearToolHoldTimer]);
 
   const handleChooseFilterElement = useCallback((el: FilterElement) => {
     setFilterElements((prev) =>
@@ -896,7 +1084,7 @@ export default function App() {
 
   // Close inline toolbar popovers when clicking outside them
   useEffect(() => {
-    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !sizeMenuOpen && !eraserMenuOpen && !toolbarMenuOpen && !terrainMenuOpen) return;
+    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !toolbarMenuOpen && !terrainMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (terrainMenuOpen && terrainWrapRef.current && !terrainWrapRef.current.contains(target)) {
@@ -908,14 +1096,17 @@ export default function App() {
       if (filterMenuOpen && filterWrapRef.current && !filterWrapRef.current.contains(target)) {
         setFilterMenuOpen(false);
       }
+      if (handMenuOpen && handWrapRef.current && !handWrapRef.current.contains(target)) {
+        setHandMenuOpen(false);
+      }
       if (eraserMenuOpen && eraserWrapRef.current && !eraserWrapRef.current.contains(target)) {
         setEraserMenuOpen(false);
       }
+      if (objectMenuOpen && objectWrapRef.current && !objectWrapRef.current.contains(target)) {
+        setObjectMenuOpen(false);
+      }
       if (hopperMenuOpen && hopperWrapRef.current && !hopperWrapRef.current.contains(target)) {
         setHopperMenuOpen(false);
-      }
-      if (sizeMenuOpen && sizeWrapRef.current && !sizeWrapRef.current.contains(target)) {
-        setSizeMenuOpen(false);
       }
       if (toolbarMenuOpen && toolbarMenuWrapRef.current && !toolbarMenuWrapRef.current.contains(target)) {
         setToolbarMenuOpen(false);
@@ -923,22 +1114,29 @@ export default function App() {
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, sizeMenuOpen, eraserMenuOpen, toolbarMenuOpen, terrainMenuOpen]);
+  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, toolbarMenuOpen, terrainMenuOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setUndoToken((n) => n + 1);
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         setPaused((p) => !p);
       } else if (e.key === 'Escape') {
         setShowSettings(false);
+        setIoDialog(null);
         setToolbarMenuOpen(false);
         setFilterMenuOpen(false);
         setEmitterMenuOpen(false);
         setHopperMenuOpen(false);
+        setHandMenuOpen(false);
         setEraserMenuOpen(false);
-        setSizeMenuOpen(false);
+        setObjectMenuOpen(false);
         setTerrainMenuOpen(false);
         setTool(null);
       } else if (e.key === 'l' || e.key === 'L') {
@@ -946,7 +1144,9 @@ export default function App() {
       } else if (e.key === 't' || e.key === 'T') {
         setTool('terrain');
       } else if (e.key === 'q' || e.key === 'Q') {
-        setTool('pickaxe');
+        setTool('drill');
+      } else if (e.key === 'j' || e.key === 'J') {
+        handleSelectTool('object');
       } else if (e.key === 'r' || e.key === 'R') {
         setResetToken((n) => n + 1);
       } else if (e.key === '1') {
@@ -997,7 +1197,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paused, handleSelectTool]);
 
-  const activePreset = SIZE_PRESETS.find((p) => p.size === toolSize)?.id ?? null;
   const toolById = (id: ToolMode) => TOOL_OPTIONS.find((t) => t.id === id)!;
   const blockTools = BLOCK_TOOL_IDS.map(toolById);
   const solidElementTools = SOLID_ELEMENT_IDS.map(toolById);
@@ -1007,26 +1206,179 @@ export default function App() {
   const compactBtnClass = showLabels
     ? 'min-w-[40px] sm:min-w-[44px] h-[44px] sm:h-[46px] px-1 sm:px-1.5 flex-col gap-1'
     : 'w-9 h-9 sm:w-10 sm:h-10';
+  const renderBrushSizeSection = (
+    activeSize: number,
+    mode: 'default' | 'exact',
+    exactInput: string,
+    onSelectMode: (next: 'default' | 'exact') => void,
+    onExactChange: (raw: string) => void,
+    onExactBlur: () => void,
+    toolLabel: string,
+    defaultSize = DEFAULT_BRUSH_SIZE
+  ) => (
+    <div className="flex flex-col gap-1" role="radiogroup" aria-label={`Tamaño de ${toolLabel}`}>
+      <div className="flex items-baseline justify-between gap-2 px-1 pt-0.5">
+        <span className="text-[11px] font-semibold text-[#d5ccbe]">Tamaño</span>
+        <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">
+          {activeSize} × {activeSize} px
+        </span>
+      </div>
+
+      <button
+        type="button"
+        role="radio"
+        aria-checked={mode === 'default'}
+        onClick={() => onSelectMode('default')}
+        className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+          mode === 'default'
+            ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
+            : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861] hover:text-[#f2ece1]'
+        }`}
+      >
+        <span>Default</span>
+        <span
+          className={`text-[10px] font-mono tabular-nums ${
+            mode === 'default' ? 'text-[#17130d]/80' : 'text-[#848a94]'
+          }`}
+        >
+          {defaultSize} px
+        </span>
+      </button>
+
+      <div
+        className={`min-h-[36px] px-2 flex items-center justify-between gap-2 border transition-colors ${
+          mode === 'exact'
+            ? 'bg-[#e5a94c]/15 border-[#e5a94c] text-[#f5efe4]'
+            : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
+        }`}
+      >
+        <button
+          type="button"
+          role="radio"
+          aria-checked={mode === 'exact'}
+          onClick={() => onSelectMode('exact')}
+          className="flex-1 py-1.5 text-left text-xs font-medium whitespace-nowrap focus-visible:outline-none"
+        >
+          Exacto
+        </button>
+        <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors shrink-0">
+          <input
+            type="number"
+            inputMode="numeric"
+            min={MIN_TOOL_SIZE}
+            max={MAX_TOOL_SIZE}
+            step={1}
+            value={exactInput}
+            onFocus={() => onSelectMode('exact')}
+            onChange={(e) => onExactChange(e.target.value)}
+            onBlur={onExactBlur}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              }
+            }}
+            aria-label={`${toolLabel}: tamaño exacto en píxeles`}
+            className="w-11 h-[26px] px-1 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
+          />
+          <span className="pr-1.5 text-[10px] font-mono text-[#7c7366] select-none">px</span>
+        </div>
+      </div>
+    </div>
+  );
+
   const renderToolButton = (item: ToolOption) => {
     const isActive = tool === item.id;
     const isConveyor = item.id === 'conveyor';
     const isHopper = item.id === 'hopper';
     const isEmitter = item.id === 'emitter';
     const isTerrain = item.id === 'terrain';
+    const isObject = item.id === 'object';
+    const hasPopup =
+      isTerrain || isConveyor || isEmitter || isHopper || item.id === 'hand' || item.id === 'eraser' || isObject;
+    const sizeHint =
+      item.id === 'hand'
+        ? ` · ${handSize} × ${handSize} px`
+        : item.id === 'eraser'
+          ? ` · ${eraserSize} × ${eraserSize} px`
+          : isObject
+            ? ` · ${objectWidth} × ${objectHeight} px`
+            : '';
+    const popupHint = hasPopup ? ' · doble clic o mantener para opciones' : '';
     const button = (
       <button
         key={item.id}
         type="button"
         aria-label={item.label}
         aria-pressed={isActive}
-        aria-expanded={isTerrain ? terrainMenuOpen : isConveyor ? filterMenuOpen : isEmitter ? emitterMenuOpen : isHopper ? hopperMenuOpen : item.id === 'eraser' ? eraserMenuOpen : undefined}
+        aria-expanded={
+          isTerrain
+            ? terrainMenuOpen
+            : isConveyor
+              ? filterMenuOpen
+              : isEmitter
+                ? emitterMenuOpen
+                : isHopper
+                  ? hopperMenuOpen
+                  : item.id === 'hand'
+                    ? handMenuOpen
+                    : item.id === 'eraser'
+                      ? eraserMenuOpen
+                      : isObject
+                        ? objectMenuOpen
+                        : undefined
+        }
         title={
           isActive
-            ? `${item.label} (${item.keyHint}) — clic para deseleccionar`
-            : `${item.label} (${item.keyHint}) · ${item.description}`
+            ? `${item.label} (${item.keyHint})${sizeHint} — clic para deseleccionar${popupHint}`
+            : `${item.label} (${item.keyHint})${sizeHint} · ${item.description}${popupHint}`
         }
-        onClick={() => handleSelectTool(item.id)}
-        className={`${compactBtnClass} flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+        onPointerDown={(e) => {
+          if (!hasPopup) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          clearToolHoldTimer();
+          toolHoldStartRef.current = { id: item.id, x: e.clientX, y: e.clientY };
+          toolHoldTimerRef.current = window.setTimeout(() => {
+            toolHoldTimerRef.current = null;
+            toolHoldStartRef.current = null;
+            toolLastClickRef.current = null;
+            toolSuppressClickRef.current = item.id;
+            openToolMenu(item.id);
+          }, 400);
+        }}
+        onPointerMove={(e) => {
+          const start = toolHoldStartRef.current;
+          if (!start || start.id !== item.id) return;
+          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) {
+            clearToolHoldTimer();
+          }
+        }}
+        onPointerUp={clearToolHoldTimer}
+        onPointerCancel={clearToolHoldTimer}
+        onPointerLeave={clearToolHoldTimer}
+        onContextMenu={(e) => {
+          if (hasPopup) e.preventDefault();
+        }}
+        onClick={() => {
+          if (!hasPopup) {
+            toolLastClickRef.current = null;
+            handleSelectTool(item.id);
+            return;
+          }
+          if (toolSuppressClickRef.current === item.id) {
+            toolSuppressClickRef.current = null;
+            return;
+          }
+          const now = performance.now();
+          const prev = toolLastClickRef.current;
+          if (prev && prev.id === item.id && now - prev.time < 360) {
+            toolLastClickRef.current = null;
+            openToolMenu(item.id);
+            return;
+          }
+          toolLastClickRef.current = { id: item.id, time: now };
+          handleSelectTool(item.id);
+        }}
+        className={`relative select-none ${compactBtnClass} flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
           isActive
             ? isHopper && hopperMode === 'liquid'
               ? 'bg-[#10233f] text-[#f2ece1] border-[#4da3ff]'
@@ -1051,8 +1403,113 @@ export default function App() {
             {item.label}
           </span>
         )}
+        {hasPopup && (
+          <svg
+            viewBox="0 0 8 8"
+            className={`absolute bottom-[2px] right-[2px] w-2 h-2 pointer-events-none ${
+              isActive ? 'opacity-90' : 'opacity-70'
+            }`}
+            aria-hidden="true"
+          >
+            <polygon points="8,0 8,8 0,8" fill="currentColor" />
+          </svg>
+        )}
       </button>
     );
+
+    if (item.id === 'hand') {
+      return (
+        <div key={item.id} ref={handWrapRef} className="relative">
+          {button}
+          {handMenuOpen && (
+            <div
+              role="dialog"
+              aria-label="Tamaño de mano"
+              className="absolute top-full left-0 mt-1.5 z-30 w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+            >
+              {renderBrushSizeSection(
+                handSize,
+                handSizeMode,
+                handExactInput,
+                setHandSizeMode,
+                handleHandExactChange,
+                handleHandExactBlur,
+                'Mano',
+                DEFAULT_HAND_SIZE
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (item.id === 'object') {
+      return (
+        <div key={item.id} ref={objectWrapRef} className="relative">
+          {button}
+          {objectMenuOpen && (
+            <div
+              role="dialog"
+              aria-label="Tamaño de objeto"
+              className="absolute top-full left-0 mt-1.5 z-30 w-[184px] bg-[#151618] border border-[#4a4f57] p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#d5ccbe]">Objeto (px)</span>
+                <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">
+                  {objectWidth} × {objectHeight}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="flex flex-col gap-1 text-[10px] text-[#a59c8f]">
+                  <span>Ancho</span>
+                  <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_OBJECT_SIZE}
+                      max={MAX_OBJECT_SIZE}
+                      step={1}
+                      value={objectWidthInput}
+                      onChange={(e) => handleObjectWidthChange(e.target.value)}
+                      onBlur={handleObjectWidthBlur}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      aria-label="Ancho del objeto en píxeles"
+                      className="w-full h-[28px] px-1.5 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
+                    />
+                    <span className="pr-1.5 text-[10px] font-mono text-[#7c7366] select-none">px</span>
+                  </div>
+                </label>
+
+                <label className="flex flex-col gap-1 text-[10px] text-[#a59c8f]">
+                  <span>Alto</span>
+                  <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_OBJECT_SIZE}
+                      max={MAX_OBJECT_SIZE}
+                      step={1}
+                      value={objectHeightInput}
+                      onChange={(e) => handleObjectHeightChange(e.target.value)}
+                      onBlur={handleObjectHeightBlur}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.currentTarget.blur();
+                      }}
+                      aria-label="Alto del objeto en píxeles"
+                      className="w-full h-[28px] px-1.5 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
+                    />
+                    <span className="pr-1.5 text-[10px] font-mono text-[#7c7366] select-none">px</span>
+                  </div>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
 
     if (item.id === 'eraser') {
       return (
@@ -1060,33 +1517,47 @@ export default function App() {
           {button}
           {eraserMenuOpen && (
             <div
-              role="group"
-              aria-label="Qué borra la goma"
-              className="absolute top-full left-0 mt-1.5 z-30 min-w-[144px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+              role="dialog"
+              aria-label="Opciones de goma"
+              className="absolute top-full left-0 mt-1.5 z-30 w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1.5"
             >
-              {ERASE_OPTIONS.map((opt) => {
-                const checked = eraseTargets.includes(opt.id);
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="checkbox"
-                    aria-checked={checked}
-                    onClick={() => handleToggleEraseTarget(opt.id)}
-                    className={`min-h-[36px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap ${
-                      checked
-                        ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
-                        : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span className="w-3 h-3" style={{ backgroundColor: opt.color }} />
-                      {opt.label}
-                    </span>
-                    {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
-                  </button>
-                );
-              })}
+              <div className="flex flex-col gap-1" role="group" aria-label="Qué borra la goma">
+                {ERASE_OPTIONS.map((opt) => {
+                  const checked = eraseTargets.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={checked}
+                      onClick={() => handleToggleEraseTarget(opt.id)}
+                      className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap ${
+                        checked
+                          ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
+                          : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="w-3 h-3" style={{ backgroundColor: opt.color }} />
+                        {opt.label}
+                      </span>
+                      {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="border-t border-[#2a2d33] pt-1">
+                {renderBrushSizeSection(
+                  eraserSize,
+                  eraserSizeMode,
+                  eraserExactInput,
+                  setEraserSizeMode,
+                  handleEraserExactChange,
+                  handleEraserExactBlur,
+                  'Goma'
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -1223,110 +1694,6 @@ export default function App() {
   const row2Tools = (
     <div key="row-tools" className="flex items-center justify-start gap-1" role="group" aria-label="Fila 2: Herramientas">
       {utilityTools.map(renderToolButton)}
-
-      {/* Square size popover trigger (applies to Mano and Goma only) */}
-      <div ref={sizeWrapRef} className="relative">
-        <button
-          type="button"
-          aria-label="Tamaño de mano y goma"
-          aria-expanded={sizeMenuOpen}
-          title={`Tamaño para Mano y Goma: ${toolSize} × ${toolSize} px (elementos y bloques: ${TILE_SIZE} × ${TILE_SIZE} px)`}
-          onClick={handleToggleSizeMenu}
-          className={`${compactBtnClass} flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-            sizeMenuOpen
-              ? 'bg-[#2a2520] border-[#e5a94c] text-[#f5efe4]'
-              : 'bg-[#1d1a17] border-[#2d2822] text-[#d5ccbe] hover:border-[#494036] hover:text-[#ffffff]'
-          } ${tool !== null && !isHandOrEraser ? 'opacity-75' : ''}`}
-        >
-          <span className="relative flex items-center justify-center w-6 h-6 sm:w-7 sm:h-7 shrink-0">
-            <Square className="w-full h-full" strokeWidth={1.6} aria-hidden="true" />
-            <span className="absolute text-[11px] font-mono font-semibold leading-none tabular-nums">
-              {toolSize}
-            </span>
-          </span>
-          {showLabels && (
-            <span className="text-[10px] leading-none font-medium whitespace-nowrap">
-              Tamaño
-            </span>
-          )}
-        </button>
-
-        {sizeMenuOpen && (
-          <div
-            role="dialog"
-            aria-label="Tamaño de mano y goma"
-            className="absolute top-full left-0 mt-1.5 z-30 w-[164px] bg-[#151618] border border-[#4a4f57] p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2"
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#d5ccbe]">Tamaño</span>
-              <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">
-                {toolSize} × {toolSize} px
-              </span>
-            </div>
-
-            <div
-              className="flex flex-col gap-1"
-              role="group"
-              aria-label="Preajustes de tamaño"
-            >
-              {SIZE_PRESETS.map((preset) => {
-                const isActive = activePreset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => applyToolSize(preset.size)}
-                    aria-pressed={isActive}
-                    title={`${preset.label}: ${preset.size} px`}
-                    className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-                      isActive
-                        ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
-                        : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861] hover:text-[#f2ece1]'
-                    }`}
-                  >
-                    <span>{preset.label}</span>
-                    <span
-                      className={`text-[10px] font-mono tabular-nums ${
-                        isActive ? 'text-[#17130d]/75' : 'text-[#848a94]'
-                      }`}
-                    >
-                      {preset.size} px
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <label className="flex items-center justify-between gap-2 pt-1 border-t border-[#2a2d33]">
-              <span className="text-[11px] text-[#a89e8f] whitespace-nowrap">Exacto</span>
-              <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors">
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={MIN_TOOL_SIZE}
-                  max={MAX_TOOL_SIZE}
-                  step={1}
-                  value={sizeInput}
-                  onChange={(e) => handleSizeInputChange(e.target.value)}
-                  onBlur={handleSizeInputBlur}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  aria-label="Tamaño en píxeles"
-                  className="w-12 h-[30px] px-1.5 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
-                />
-                <span className="pr-2 text-[10px] font-mono text-[#7c7366] select-none">px</span>
-              </div>
-            </label>
-
-            <p className="text-[10px] font-mono tabular-nums text-[#7c7366] leading-snug">
-              Solo Mano y Goma · Elementos fijos {TILE_SIZE} × {TILE_SIZE} px.
-            </p>
-          </div>
-        )}
-      </div>
     </div>
   );
 
@@ -1444,7 +1811,12 @@ export default function App() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <BackgroundPicker value={background} onChange={setBackground} />
 
-                  <div className="flex items-center gap-1.5 text-xs font-mono tabular-nums" role="group" aria-label="Tamaño del escenario">
+                  <div
+                    className="flex items-center gap-1.5 text-xs font-mono tabular-nums"
+                    role="group"
+                    aria-label="Tamaño del escenario"
+                    onBlur={handleGridSizeBlur}
+                  >
                     <label className="flex items-center bg-[#141311] border border-[#302b25] focus-within:border-[#e5a94c] transition-colors">
                       <span className="pl-2 pr-1 text-[11px] text-[#8d8477] select-none">X</span>
                       <input
@@ -1454,10 +1826,10 @@ export default function App() {
                         max={MAX_GRID_SIZE}
                         step={1}
                         value={widthInput}
+                        onFocus={() => setEditingGridSize(true)}
                         onChange={(e) => handleWidthInputChange(e.target.value)}
-                        onBlur={handleWidthCommit}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') e.currentTarget.blur();
+                          if (e.key === 'Enter') handleApplyGridSize();
                         }}
                         aria-label="Ancho del escenario en píxeles"
                         className="w-12 h-[30px] pr-1.5 bg-transparent text-right text-xs text-[#f5efe4] focus:outline-none"
@@ -1475,32 +1847,120 @@ export default function App() {
                         max={MAX_GRID_SIZE}
                         step={1}
                         value={heightInput}
+                        onFocus={() => setEditingGridSize(true)}
                         onChange={(e) => handleHeightInputChange(e.target.value)}
-                        onBlur={handleHeightCommit}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') e.currentTarget.blur();
+                          if (e.key === 'Enter') handleApplyGridSize();
                         }}
                         aria-label="Alto del escenario en píxeles"
                         className="w-12 h-[30px] pr-1.5 bg-transparent text-right text-xs text-[#f5efe4] focus:outline-none"
                       />
                     </label>
+
+                    {(editingGridSize ||
+                      widthInput !== String(gridWidth) ||
+                      heightInput !== String(gridHeight)) && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.preventDefault()}
+                        onClick={handleApplyGridSize}
+                        aria-label="Aplicar tamaño del escenario"
+                        className="h-[30px] px-2 bg-[#e5a94c] border border-[#e5a94c] text-[#17130d] text-[11px] font-semibold hover:brightness-105 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                      >
+                        OK
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Nivel 3: Barra información */}
-                <label className="flex items-center gap-2 pt-1.5 border-t border-[#2d2822] text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
-                  <input
-                    type="checkbox"
-                    checked={showInfoBar}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setShowInfoBar(next);
-                      if (!next) setHoverInfo(null);
-                    }}
-                    className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
-                  />
-                  <span>Barra información</span>
-                </label>
+                {/* Nivel 3: Barra información y Luz de terreno */}
+                <div className="flex flex-col gap-2 pt-1.5 border-t border-[#2d2822]">
+                  <label className="flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                    <input
+                      type="checkbox"
+                      checked={showInfoBar}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setShowInfoBar(next);
+                        if (!next) setHoverInfo(null);
+                      }}
+                      className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                    />
+                    <span>Barra información</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={terrainLighting}
+                    onClick={() => setTerrainLighting((v) => !v)}
+                    className="flex items-center justify-between gap-3 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                  >
+                    <span>Luz de terreno</span>
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-8 h-4 border transition-colors shrink-0 ${
+                        terrainLighting
+                          ? 'bg-[#e5a94c] border-[#e5a94c]'
+                          : 'bg-[#141311] border-[#3a342d]'
+                      }`}
+                    >
+                      <span
+                        className={`block absolute left-0 top-0.5 w-2.5 h-2.5 transition-transform ${
+                          terrainLighting
+                            ? 'translate-x-[18px] bg-[#17130d]'
+                            : 'translate-x-0.5 bg-[#8d8477]'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={slimeActive}
+                    onClick={() => setSlimeActive((v) => !v)}
+                    className="flex items-center justify-between gap-3 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                  >
+                    <span>Personaje slime</span>
+                    <span
+                      aria-hidden="true"
+                      className={`relative w-8 h-4 border transition-colors shrink-0 ${
+                        slimeActive
+                          ? 'bg-[#3898f8] border-[#3898f8]'
+                          : 'bg-[#141311] border-[#3a342d]'
+                      }`}
+                    >
+                      <span
+                        className={`block absolute left-0 top-0.5 w-2.5 h-2.5 transition-transform ${
+                          slimeActive
+                            ? 'translate-x-[18px] bg-[#0d1f36]'
+                            : 'translate-x-0.5 bg-[#8d8477]'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+
+                {/* Nivel 4: Importar / Exportar */}
+                <div className="flex items-center gap-1.5 pt-1.5 border-t border-[#2d2822] text-xs font-mono" role="group" aria-label="Niveles y partidas">
+                  <button
+                    type="button"
+                    onClick={openImportDialog}
+                    className="flex-1 h-[30px] px-2 flex items-center justify-center gap-1.5 bg-[#141311] border border-[#302b25] text-[#f5efe4] hover:border-[#e5a94c] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Importar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openExportDialog}
+                    className="flex-1 h-[30px] px-2 flex items-center justify-center gap-1.5 bg-[#141311] border border-[#302b25] text-[#f5efe4] hover:border-[#e5a94c] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Exportar</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1638,75 +2098,96 @@ export default function App() {
               ))}
           </div>
 
-          {/* Toolbar display mode popup (right-aligned next to tilt/counters) */}
-          <div ref={toolbarMenuWrapRef} className="relative shrink-0">
+          {/* Right-aligned undo + toolbar display mode controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setToolbarMenuOpen((v) => !v)}
-              aria-expanded={toolbarMenuOpen}
-              aria-haspopup="menu"
-              aria-label="Modo de barra de herramientas"
-              title="Modo de barra de herramientas"
+              onClick={handleUndo}
+              disabled={undoCount === 0}
+              aria-label={undoCount > 0 ? `Deshacer último bloque fijo (${undoCount})` : 'Nada que deshacer'}
+              title={
+                undoCount > 0
+                  ? `Deshacer bloque fijo (Ctrl+Z) · ${undoCount} en historial`
+                  : 'Deshacer bloque fijo (nada en historial)'
+              }
               className={`w-[30px] h-[30px] flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-                toolbarMenuOpen
-                  ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
-                  : 'bg-[#181614] border-[#302b25] text-[#9e9486] hover:border-[#e5a94c] hover:text-[#f5efe4]'
+                undoCount > 0
+                  ? 'bg-[#181614] border-[#302b25] text-[#cfc6b8] hover:border-[#e5a94c] hover:text-[#f5efe4]'
+                  : 'bg-[#181614]/60 border-[#26221d] text-[#5c544a] cursor-not-allowed'
               }`}
             >
-              <Rows3 className="w-3.5 h-3.5" aria-hidden="true" />
+              <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
 
-            {toolbarMenuOpen && (
-              <div
-                role="dialog"
+            <div ref={toolbarMenuWrapRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setToolbarMenuOpen((v) => !v)}
+                aria-expanded={toolbarMenuOpen}
+                aria-haspopup="menu"
                 aria-label="Modo de barra de herramientas"
-                className="absolute top-full right-0 mt-1.5 z-30 min-w-[168px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+                title="Modo de barra de herramientas"
+                className={`w-[30px] h-[30px] flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                  toolbarMenuOpen
+                    ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
+                    : 'bg-[#181614] border-[#302b25] text-[#9e9486] hover:border-[#e5a94c] hover:text-[#f5efe4]'
+                }`}
               >
-                <div role="radiogroup" aria-label="Filas visibles" className="flex flex-col gap-1">
-                  {TOOLBAR_MODE_OPTIONS.map((opt) => {
-                    const checked = toolbarMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={checked}
-                        onClick={() => handleSelectToolbarMode(opt.id)}
-                        className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-                          checked
-                            ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
-                            : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
-                        }`}
-                      >
-                        <span>{opt.label}</span>
-                        {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
-                      </button>
-                    );
-                  })}
+                <Rows3 className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+
+              {toolbarMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Modo de barra de herramientas"
+                  className="absolute top-full right-0 mt-1.5 z-30 min-w-[168px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+                >
+                  <div role="radiogroup" aria-label="Filas visibles" className="flex flex-col gap-1">
+                    {TOOLBAR_MODE_OPTIONS.map((opt) => {
+                      const checked = toolbarMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={checked}
+                          onClick={() => handleSelectToolbarMode(opt.id)}
+                          className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                            checked
+                              ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
+                              : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="my-0.5 border-t border-[#2a2d33]" aria-hidden="true" />
+
+                  <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                    <input
+                      type="checkbox"
+                      checked={showLabels}
+                      onChange={(e) => setShowLabels(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                    />
+                    <span>Mostrar nombres</span>
+                  </label>
+                  <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                    <input
+                      type="checkbox"
+                      checked={horizontalToolbar}
+                      onChange={(e) => setHorizontalToolbar(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                    />
+                    <span>Horizontal</span>
+                  </label>
                 </div>
-
-                <div className="my-0.5 border-t border-[#2a2d33]" aria-hidden="true" />
-
-                <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
-                  <input
-                    type="checkbox"
-                    checked={showLabels}
-                    onChange={(e) => setShowLabels(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
-                  />
-                  <span>Mostrar nombres</span>
-                </label>
-                <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
-                  <input
-                    type="checkbox"
-                    checked={horizontalToolbar}
-                    onChange={(e) => setHorizontalToolbar(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
-                  />
-                  <span>Horizontal</span>
-                </label>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -1768,19 +2249,27 @@ export default function App() {
               terrainElement={terrainElement}
               filterElements={filterElements}
               hopperMode={hopperMode}
-              toolSize={toolSize}
+              handSize={handSize}
+              eraserSize={eraserSize}
+              objectWidth={objectWidth}
+              objectHeight={objectHeight}
               paused={paused}
               gravityAngle={gravityAngle}
               showInfoBar={showInfoBar}
+              terrainLighting={terrainLighting}
+              slimeActive={slimeActive}
               resetToken={resetToken}
               stepToken={stepToken}
               zoomResetToken={zoomResetToken}
+              undoToken={undoToken}
               onZoomChange={setZoom}
               onHopperDirection={setHopperDirection}
               eraseTargets={eraseTargets}
               onStats={setStats}
               onHoverInfo={setHoverInfo}
               onFirstInteract={handleFirstInteract}
+              onUndoCountChange={setUndoCount}
+              ioRef={canvasIoRef}
             />
 
             {zoom > 1.01 && (
@@ -1866,6 +2355,130 @@ export default function App() {
           </div>
         )}
       </main>
+      {ioDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIoDialog(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={ioDialog === 'export' ? 'Exportar nivel o partida' : 'Importar nivel o partida'}
+            className="w-full max-w-[440px] bg-[#181614] border border-[#3a342d] shadow-[0_22px_50px_rgba(0,0,0,0.75)] p-3 flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[#f5efe4]">
+                {ioDialog === 'export' ? 'Exportar' : 'Importar'}
+              </h2>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setIoDialog(null)}
+                className="w-7 h-7 flex items-center justify-center border border-[#302b25] bg-[#141311] text-[#9e9486] hover:border-[#e5a94c] hover:text-[#f5efe4] transition-colors"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {ioDialog === 'export' ? (
+              <>
+                <textarea
+                  readOnly
+                  value={exportText}
+                  rows={5}
+                  aria-label="Código exportado"
+                  className="w-full p-2 bg-[#11100e] border border-[#2f2a24] font-mono text-[11px] text-[#e8e0d2] break-all resize-none focus:outline-none focus:border-[#e5a94c]"
+                />
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">
+                    {exportText.length} bytes
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyExport}
+                      className="h-[32px] px-2.5 flex items-center gap-1.5 bg-[#141311] border border-[#302b25] text-xs text-[#f5efe4] hover:border-[#e5a94c] transition-colors"
+                    >
+                      {exportCopied ? (
+                        <Check className="w-3.5 h-3.5 text-[#e5a94c]" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>{exportCopied ? 'Copiado' : 'Copiar'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadExport}
+                      className="h-[32px] px-3 flex items-center gap-1.5 bg-[#e5a94c] border border-[#e5a94c] text-xs font-medium text-[#17130d] hover:brightness-105 transition"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Descargar .txt</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,text/plain"
+                  onChange={handleImportFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-[34px] px-3 flex items-center justify-center gap-1.5 bg-[#141311] border border-[#302b25] text-xs text-[#f5efe4] hover:border-[#e5a94c] transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Elegir archivo .txt</span>
+                </button>
+
+                <textarea
+                  value={importText}
+                  onChange={(e) => {
+                    setImportText(e.target.value);
+                    setImportError(null);
+                    setImportNotice(null);
+                  }}
+                  rows={5}
+                  placeholder="O pega aquí el código (ej. v1.32x32;...)"
+                  aria-label="Código para importar"
+                  className="w-full p-2 bg-[#11100e] border border-[#2f2a24] font-mono text-[11px] text-[#e8e0d2] placeholder:text-[#665e53] resize-none focus:outline-none focus:border-[#e5a94c]"
+                />
+
+                {importError && (
+                  <p className="text-[11px] text-[#ef6b6b]">{importError}</p>
+                )}
+                {importNotice && (
+                  <p className="text-[11px] text-[#e5a94c]">{importNotice}</p>
+                )}
+
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIoDialog(null)}
+                    className="h-[32px] px-3 bg-[#141311] border border-[#302b25] text-xs text-[#c2c7cf] hover:border-[#525861] transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyImportText(importText)}
+                    className="h-[32px] px-3 flex items-center gap-1.5 bg-[#e5a94c] border border-[#e5a94c] text-xs font-medium text-[#17130d] hover:brightness-105 transition"
+                  >
+                    <span>Cargar</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@ export type ToolMode =
   | 'sand'
   | 'block'
   | 'terrain'
-  | 'pickaxe'
+  | 'drill'
   | 'laser'
   | 'conveyor'
   | 'hopper'
@@ -21,7 +21,26 @@ export type ToolMode =
   | 'acid'
   | 'gas'
   | 'hand'
-  | 'eraser';
+  | 'eraser'
+  | 'object';
+
+export interface RigidObject {
+  id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angle: number;
+  vx: number;
+  vy: number;
+  omega: number;
+  r: number;
+  g: number;
+  b: number;
+  held: boolean;
+  sleeping: boolean;
+  sleepTimer: number;
+}
 
 export type FilterElement = 'sand' | 'water' | 'snow' | 'lava' | 'steam' | 'oil' | 'mix' | 'leaves' | 'coal' | 'compost' | 'acid' | 'gas';
 
@@ -63,12 +82,6 @@ export interface HoverInfo {
   color: string;
 }
 
-export interface SizePreset {
-  id: 'small' | 'medium' | 'large';
-  label: string;
-  size: number;
-}
-
 export const DEFAULT_GRID_WIDTH = 160;
 export const DEFAULT_GRID_HEIGHT = 160;
 export const MIN_GRID_SIZE = 20;
@@ -79,8 +92,10 @@ export const TILE_SIZE = 5;
 export const MIN_TOOL_SIZE = 1;
 export const MAX_TOOL_SIZE = 80;
 
-export const SIZE_PRESETS: SizePreset[] = [
-  { id: 'small', label: 'Pequeño', size: 5 },
-  { id: 'medium', label: 'Mediano', size: 10 },
-  { id: 'large', label: 'Grande', size: 15 },
-];
+export const DEFAULT_BRUSH_SIZE = 3;
+export const DEFAULT_EXACT_BRUSH_SIZE = 10;
+
+export const MIN_OBJECT_SIZE = 1;
+export const MAX_OBJECT_SIZE = 40;
+export const DEFAULT_OBJECT_WIDTH = 6;
+export const DEFAULT_OBJECT_HEIGHT = 4;
