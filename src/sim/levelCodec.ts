@@ -3,11 +3,20 @@ import {
   ACID,
   COAL,
   COMPOST,
+  COPPER,
   GAS,
+  GOLD,
+  IRON,
   LAVA,
   LEAVES,
   MIX,
+  MOLTEN_COPPER,
+  MOLTEN_GOLD,
+  MOLTEN_IRON,
+  MOLTEN_QUARTZ,
   OIL,
+  QUARTZ,
+  ROCK,
   SAND,
   SNOW,
   STEAM,
@@ -71,7 +80,16 @@ export const ELEMENT_TO_CODE: Record<PaintableMat, number> = {
   [COMPOST]: 10, // Compost
   [ACID]: 11, // Ácido
   [GAS]: 12, // Gas
-  // Próximos elementos: 13, 14, 15...
+  [ROCK]: 13, // Roca
+  [GOLD]: 14, // Oro
+  [QUARTZ]: 15, // Cuarzo
+  [IRON]: 16, // Hierro
+  [COPPER]: 17, // Cobre
+  [MOLTEN_GOLD]: 18, // Oro Liq
+  [MOLTEN_QUARTZ]: 19, // Cuarzo Liq
+  [MOLTEN_IRON]: 20, // Hierro Liq
+  [MOLTEN_COPPER]: 21, // Cobre Liq
+  // Próximos elementos: 22, 23, 24...
 };
 
 /** Traducción inversa generada automáticamente desde ELEMENT_TO_CODE */

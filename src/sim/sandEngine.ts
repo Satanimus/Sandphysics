@@ -19,6 +19,32 @@ export const COAL = 13;
 export const ACID = 14;
 export const GAS = 15;
 export const COMPOST = 16;
+export const ROCK = 17;
+export const GOLD = 18;
+export const QUARTZ = 19;
+export const IRON = 20;
+export const COPPER = 21;
+export const MOLTEN_GOLD = 22;
+export const MOLTEN_QUARTZ = 23;
+export const MOLTEN_IRON = 24;
+export const MOLTEN_COPPER = 25;
+
+const isMeltableOre = (m: number): boolean =>
+  m === GOLD || m === QUARTZ || m === IRON || m === COPPER;
+
+const isMoltenLiquid = (m: number): boolean =>
+  m === MOLTEN_GOLD || m === MOLTEN_QUARTZ || m === MOLTEN_IRON || m === MOLTEN_COPPER;
+
+const isHeavyGranular = (m: number): boolean =>
+  m === SAND || m === COAL || m === ROCK || m === COMPOST || isMeltableOre(m);
+
+const moltenFormOf = (m: number): PaintableMat | null => {
+  if (m === GOLD) return MOLTEN_GOLD;
+  if (m === QUARTZ) return MOLTEN_QUARTZ;
+  if (m === IRON) return MOLTEN_IRON;
+  if (m === COPPER) return MOLTEN_COPPER;
+  return null;
+};
 
 export interface ConveyorTile {
   tx: number;
@@ -42,9 +68,9 @@ const hopperModeOf = (v: number): HopperMode =>
 
 const isHopperCargo = (m: number, mode: HopperMode): boolean =>
   mode === 'solid'
-    ? m === SAND || m === SNOW || m === LEAVES || m === COAL || m === COMPOST || m === MIX
+    ? m === SAND || m === SNOW || m === LEAVES || m === COAL || m === ROCK || m === COMPOST || m === MIX || isMeltableOre(m)
     : mode === 'liquid'
-      ? m === WATER || m === LAVA || m === OIL || m === ACID
+      ? m === WATER || m === LAVA || m === OIL || m === ACID || isMoltenLiquid(m)
       : m === STEAM || m === GAS;
 
 const HOPPER_DIR_CODE: Record<HopperDirection, number> = {
@@ -92,7 +118,16 @@ export type PaintableMat =
   | typeof MIX
   | typeof LEAVES
   | typeof COAL
+  | typeof ROCK
+  | typeof GOLD
+  | typeof QUARTZ
+  | typeof IRON
+  | typeof COPPER
   | typeof COMPOST
+  | typeof MOLTEN_GOLD
+  | typeof MOLTEN_QUARTZ
+  | typeof MOLTEN_IRON
+  | typeof MOLTEN_COPPER
   | typeof ACID
   | typeof GAS;
 
@@ -107,7 +142,16 @@ export function isLooseMat(m: number): m is PaintableMat {
     m === MIX ||
     m === LEAVES ||
     m === COAL ||
+    m === ROCK ||
+    m === GOLD ||
+    m === QUARTZ ||
+    m === IRON ||
+    m === COPPER ||
     m === COMPOST ||
+    m === MOLTEN_GOLD ||
+    m === MOLTEN_QUARTZ ||
+    m === MOLTEN_IRON ||
+    m === MOLTEN_COPPER ||
     m === ACID ||
     m === GAS
   );
@@ -122,11 +166,20 @@ export const TERRAIN_LIFE: Record<PaintableMat, number> = {
   [WATER]: 4,
   [OIL]: 4,
   [MIX]: 4,
+  [QUARTZ]: 4,
+  [MOLTEN_QUARTZ]: 4,
   [SAND]: 5,
   [COMPOST]: 5,
   [ACID]: 6,
+  [COPPER]: 6,
+  [MOLTEN_COPPER]: 6,
   [COAL]: 7,
   [LAVA]: 8,
+  [ROCK]: 8,
+  [GOLD]: 9,
+  [MOLTEN_GOLD]: 9,
+  [IRON]: 9,
+  [MOLTEN_IRON]: 9,
 };
 
 const TERRAIN_RGB: Record<PaintableMat, readonly [number, number, number]> = {
@@ -135,10 +188,19 @@ const TERRAIN_RGB: Record<PaintableMat, readonly [number, number, number]> = {
   [MIX]: [180, 84, 190],
   [LEAVES]: [76, 140, 58],
   [COAL]: [66, 66, 74],
+  [ROCK]: [96, 84, 74],
+  [GOLD]: [212, 168, 42],
+  [QUARTZ]: [214, 210, 224],
+  [IRON]: [132, 140, 152],
+  [COPPER]: [188, 108, 62],
   [COMPOST]: [58, 98, 44],
   [WATER]: [52, 122, 188],
   [OIL]: [108, 66, 156],
   [LAVA]: [196, 80, 30],
+  [MOLTEN_GOLD]: [242, 198, 48],
+  [MOLTEN_QUARTZ]: [236, 178, 192],
+  [MOLTEN_IRON]: [142, 62, 34],
+  [MOLTEN_COPPER]: [246, 172, 104],
   [ACID]: [140, 180, 36],
   [STEAM]: [142, 160, 176],
   [GAS]: [160, 166, 72],
@@ -209,7 +271,16 @@ const FILTER_SIEVE_COLOR: Record<PaintableMat, readonly [number, number, number]
   [MIX]: [232, 114, 240],
   [LEAVES]: [92, 170, 70],
   [COAL]: [92, 92, 96],
+  [ROCK]: [128, 110, 94],
+  [GOLD]: [240, 196, 56],
+  [QUARTZ]: [232, 224, 244],
+  [IRON]: [152, 162, 176],
+  [COPPER]: [212, 128, 72],
   [COMPOST]: [34, 78, 30],
+  [MOLTEN_GOLD]: [255, 214, 64],
+  [MOLTEN_QUARTZ]: [244, 184, 204],
+  [MOLTEN_IRON]: [168, 72, 38],
+  [MOLTEN_COPPER]: [255, 194, 128],
   [ACID]: [176, 222, 44],
   [GAS]: [206, 214, 96],
 };
@@ -306,6 +377,79 @@ const COAL_PALETTE: PaletteStop[] = [
   { r: 66, g: 66, b: 70 },
   { r: 34, g: 33, b: 35 },
   { r: 94, g: 94, b: 98 },
+];
+
+const ROCK_PALETTE: PaletteStop[] = [
+  { r: 112, g: 110, b: 106 },
+  { r: 90, g: 88, b: 84 },
+  { r: 130, g: 126, b: 120 },
+  { r: 78, g: 58, b: 44 },
+  { r: 62, g: 46, b: 36 },
+];
+
+const ROCK_COPPER_PALETTE: PaletteStop[] = [
+  { r: 184, g: 115, b: 51 },
+  { r: 204, g: 128, b: 64 },
+  { r: 158, g: 92, b: 44 },
+];
+
+const GOLD_PALETTE: PaletteStop[] = [
+  { r: 247, g: 216, b: 78 },
+  { r: 230, g: 185, b: 44 },
+  { r: 201, g: 147, b: 24 },
+  { r: 255, g: 236, b: 138 },
+];
+
+const QUARTZ_PALETTE: PaletteStop[] = [
+  { r: 242, g: 240, b: 248 },
+  { r: 220, g: 214, b: 236 },
+  { r: 232, g: 220, b: 230 },
+  { r: 207, g: 200, b: 222 },
+  { r: 255, g: 255, b: 255 },
+];
+
+const IRON_PALETTE: PaletteStop[] = [
+  { r: 155, g: 164, b: 178 },
+  { r: 123, g: 132, b: 148 },
+  { r: 181, g: 190, b: 202 },
+  { r: 98, g: 107, b: 122 },
+  { r: 207, g: 214, b: 224 },
+];
+
+const COPPER_PALETTE: PaletteStop[] = [
+  { r: 217, g: 127, b: 69 },
+  { r: 184, g: 97, b: 47 },
+  { r: 232, g: 156, b: 98 },
+  { r: 156, g: 78, b: 36 },
+  { r: 240, g: 179, b: 122 },
+];
+
+const MOLTEN_GOLD_PALETTE: PaletteStop[] = [
+  { r: 255, g: 228, b: 92 },
+  { r: 255, g: 190, b: 40 },
+  { r: 240, g: 154, b: 20 },
+  { r: 255, g: 243, b: 154 },
+];
+
+const MOLTEN_QUARTZ_PALETTE: PaletteStop[] = [
+  { r: 255, g: 216, b: 228 },
+  { r: 242, g: 168, b: 190 },
+  { r: 255, g: 184, b: 154 },
+  { r: 255, g: 240, b: 244 },
+];
+
+const MOLTEN_IRON_PALETTE: PaletteStop[] = [
+  { r: 176, g: 76, b: 36 },
+  { r: 144, g: 56, b: 28 },
+  { r: 204, g: 98, b: 44 },
+  { r: 122, g: 46, b: 24 },
+];
+
+const MOLTEN_COPPER_PALETTE: PaletteStop[] = [
+  { r: 255, g: 196, b: 122 },
+  { r: 248, g: 168, b: 96 },
+  { r: 255, g: 218, b: 156 },
+  { r: 238, g: 150, b: 84 },
 ];
 
 const COMPOST_PALETTE: PaletteStop[] = [
@@ -493,6 +637,23 @@ export class SandEngine {
   private slimeSquash = 0;
   private slimeGrounded = false;
   private slimeDragging = false;
+  private slimeHolding = false;
+  private slimeHoldX = 0;
+  private slimeHoldY = 0;
+  private slimeWebActive = false;
+  private slimeWebX = 0;
+  private slimeWebY = 0;
+  private slimeWebLen = 0;
+  private slimeWebAngle = 0;
+  private slimeWebOmega = 0;
+  private slimeWebStartDist = 0;
+  private slimeWebSpeed = 0;
+  private slimeWebVisualCurve = 0;
+  private slimeLaunched = false;
+  private slimeStickTimer = 0;
+  private slimeStickSide: 'none' | 'floor' | 'wall' | 'ceiling' = 'none';
+  private slimeStickSupX = 0;
+  private slimeStickSupY = 1;
   private slimePath: number[] = [];
   private slimePathIdx = 0;
   private slimePathTargetCell = -1;
@@ -528,7 +689,16 @@ export class SandEngine {
   private oilCount = 0;
   private leavesCount = 0;
   private coalCount = 0;
+  private rockCount = 0;
+  private goldCount = 0;
+  private quartzCount = 0;
+  private ironCount = 0;
+  private copperCount = 0;
   private compostCount = 0;
+  private moltenGoldCount = 0;
+  private moltenQuartzCount = 0;
+  private moltenIronCount = 0;
+  private moltenCopperCount = 0;
   private acidCount = 0;
   private gasCount = 0;
   private mixCount = 0;
@@ -639,7 +809,16 @@ export class SandEngine {
     let mix = 0;
     let leaves = 0;
     let coal = 0;
+    let rock = 0;
+    let gold = 0;
+    let quartz = 0;
+    let iron = 0;
+    let copper = 0;
     let compost = 0;
+    let moltenGold = 0;
+    let moltenQuartz = 0;
+    let moltenIron = 0;
+    let moltenCopper = 0;
     let acid = 0;
     let gas = 0;
     let fire = 0;
@@ -677,7 +856,16 @@ export class SandEngine {
         else if (m === MIX) mix += 1;
         else if (m === LEAVES) leaves += 1;
         else if (m === COAL) coal += 1;
+        else if (m === ROCK) rock += 1;
+        else if (m === GOLD) gold += 1;
+        else if (m === QUARTZ) quartz += 1;
+        else if (m === IRON) iron += 1;
+        else if (m === COPPER) copper += 1;
         else if (m === COMPOST) compost += 1;
+        else if (m === MOLTEN_GOLD) moltenGold += 1;
+        else if (m === MOLTEN_QUARTZ) moltenQuartz += 1;
+        else if (m === MOLTEN_IRON) moltenIron += 1;
+        else if (m === MOLTEN_COPPER) moltenCopper += 1;
         else if (m === ACID) acid += 1;
         else if (m === GAS) gas += 1;
         else if (m === FIRE) fire += 1;
@@ -785,6 +973,12 @@ export class SandEngine {
     this.slimeTargetY = null;
     this.slimeMineKey = null;
     this.slimeMiningNow = false;
+    this.slimeHolding = false;
+    this.slimeWebActive = false;
+    this.slimeWebSpeed = 0;
+    this.slimeLaunched = false;
+    this.slimeStickTimer = 0;
+    this.slimeStickSide = 'none';
     this.slimeJumpCount = 0;
     this.slimeLastJumpTime = -999;
     const newLasers = new Map<string, LaserTile>();
@@ -825,7 +1019,16 @@ export class SandEngine {
     this.mixCount = mix;
     this.leavesCount = leaves;
     this.coalCount = coal;
+    this.rockCount = rock;
+    this.goldCount = gold;
+    this.quartzCount = quartz;
+    this.ironCount = iron;
+    this.copperCount = copper;
     this.compostCount = compost;
+    this.moltenGoldCount = moltenGold;
+    this.moltenQuartzCount = moltenQuartz;
+    this.moltenIronCount = moltenIron;
+    this.moltenCopperCount = moltenCopper;
     this.acidCount = acid;
     this.gasCount = gas;
     this.fireCount = fire;
@@ -872,7 +1075,16 @@ export class SandEngine {
     else if (m === MIX) this.mixCount += delta;
     else if (m === LEAVES) this.leavesCount += delta;
     else if (m === COAL) this.coalCount += delta;
+    else if (m === ROCK) this.rockCount += delta;
+    else if (m === GOLD) this.goldCount += delta;
+    else if (m === QUARTZ) this.quartzCount += delta;
+    else if (m === IRON) this.ironCount += delta;
+    else if (m === COPPER) this.copperCount += delta;
     else if (m === COMPOST) this.compostCount += delta;
+    else if (m === MOLTEN_GOLD) this.moltenGoldCount += delta;
+    else if (m === MOLTEN_QUARTZ) this.moltenQuartzCount += delta;
+    else if (m === MOLTEN_IRON) this.moltenIronCount += delta;
+    else if (m === MOLTEN_COPPER) this.moltenCopperCount += delta;
     else if (m === ACID) this.acidCount += delta;
     else if (m === GAS) this.gasCount += delta;
     else if (m === FIRE) this.fireCount += delta;
@@ -915,6 +1127,14 @@ export class SandEngine {
     this.slimeTargetY = null;
     this.slimeMineKey = null;
     this.slimeMiningNow = false;
+    this.slimeHolding = false;
+    this.slimeWebActive = false;
+    this.slimeWebOmega = 0;
+    this.slimeWebSpeed = 0;
+    this.slimeWebVisualCurve = 0;
+    this.slimeLaunched = false;
+    this.slimeStickTimer = 0;
+    this.slimeStickSide = 'none';
     this.slimeJumpCount = 0;
     this.slimeWasNearSurface = false;
     this.slimeLastJumpTime = -999;
@@ -949,7 +1169,16 @@ export class SandEngine {
     this.oilCount = 0;
     this.leavesCount = 0;
     this.coalCount = 0;
+    this.rockCount = 0;
+    this.goldCount = 0;
+    this.quartzCount = 0;
+    this.ironCount = 0;
+    this.copperCount = 0;
     this.compostCount = 0;
+    this.moltenGoldCount = 0;
+    this.moltenQuartzCount = 0;
+    this.moltenIronCount = 0;
+    this.moltenCopperCount = 0;
     this.acidCount = 0;
     this.gasCount = 0;
     this.mixCount = 0;
@@ -1041,7 +1270,16 @@ export class SandEngine {
       oilCount: this.oilCount,
       leavesCount: this.leavesCount,
       coalCount: this.coalCount,
+      rockCount: this.rockCount,
+      goldCount: this.goldCount,
+      quartzCount: this.quartzCount,
+      ironCount: this.ironCount,
+      copperCount: this.copperCount,
       compostCount: this.compostCount,
+      moltenGoldCount: this.moltenGoldCount,
+      moltenQuartzCount: this.moltenQuartzCount,
+      moltenIronCount: this.moltenIronCount,
+      moltenCopperCount: this.moltenCopperCount,
       acidCount: this.acidCount,
       gasCount: this.gasCount,
       mixCount: this.mixCount,
@@ -1091,7 +1329,16 @@ export class SandEngine {
         : { x, y, label: 'Hojas', color: '#5caa46' };
     }
     if (m === COAL) return { x, y, label: 'Carbón', color: '#7a7a82' };
+    if (m === ROCK) return { x, y, label: 'Roca', color: '#c08754' };
+    if (m === GOLD) return { x, y, label: 'Oro', color: '#f0c438' };
+    if (m === QUARTZ) return { x, y, label: 'Cuarzo', color: '#e8e0f4' };
+    if (m === IRON) return { x, y, label: 'Hierro', color: '#98a2b0' };
+    if (m === COPPER) return { x, y, label: 'Cobre', color: '#d97f45' };
     if (m === COMPOST) return { x, y, label: 'Compost', color: '#3a7531' };
+    if (m === MOLTEN_GOLD) return { x, y, label: 'Oro Liq', color: '#ffd640' };
+    if (m === MOLTEN_QUARTZ) return { x, y, label: 'Cuarzo Liq', color: '#f4b8cc' };
+    if (m === MOLTEN_IRON) return { x, y, label: 'Hierro Liq', color: '#c86234' };
+    if (m === MOLTEN_COPPER) return { x, y, label: 'Cobre Liq', color: '#ffc280' };
     if (m === ACID) return { x, y, label: 'Ácido', color: '#b0de2c' };
     if (m === GAS) return { x, y, label: 'Gas', color: '#ced660' };
     if (m === FIRE) return { x, y, label: 'Fuego', color: '#ff9a38' };
@@ -1185,11 +1432,65 @@ export class SandEngine {
       return { r: clampByte(r + delta), g: clampByte(g + delta), b: clampByte(b + delta * 0.5) };
     }
 
+    if (material === ROCK) {
+      const speckHash = hash2D(x + 17, y + 29, this.seed + this.paintCounter * 3);
+      if (speckHash > 0.89) {
+        const copper = ROCK_COPPER_PALETTE[Math.floor(noise * ROCK_COPPER_PALETTE.length) % ROCK_COPPER_PALETTE.length];
+        const delta = (speckHash - 0.94) * 32;
+        return {
+          r: clampByte(copper.r + delta),
+          g: clampByte(copper.g + delta * 0.7),
+          b: clampByte(copper.b + delta * 0.4),
+        };
+      }
+      const base = ROCK_PALETTE[Math.floor(noise * ROCK_PALETTE.length) % ROCK_PALETTE.length];
+      const delta = (hash2D(x + 11, y + 5, this.seed + this.paintCounter) - 0.5) * 16;
+      return { r: clampByte(base.r + delta), g: clampByte(base.g + delta), b: clampByte(base.b + delta) };
+    }
+
     if (material === LEAVES || material === COAL || material === COMPOST) {
       const palette = material === LEAVES ? LEAVES_PALETTE : material === COAL ? COAL_PALETTE : COMPOST_PALETTE;
       const base = palette[Math.floor(noise * palette.length) % palette.length];
       const delta = (hash2D(x + 11, y + 5, this.seed + this.paintCounter) - 0.5) * 14;
       return { r: clampByte(base.r + delta), g: clampByte(base.g + delta), b: clampByte(base.b + delta) };
+    }
+
+    if (material === GOLD || material === QUARTZ || material === IRON || material === COPPER) {
+      const palette =
+        material === GOLD
+          ? GOLD_PALETTE
+          : material === QUARTZ
+            ? QUARTZ_PALETTE
+            : material === IRON
+              ? IRON_PALETTE
+              : COPPER_PALETTE;
+      const base = palette[Math.floor(noise * palette.length) % palette.length];
+      const delta = (hash2D(x + 13, y + 7, this.seed + this.paintCounter) - 0.5) * 14;
+      const glint = hash2D(x + 29, y + 17, this.seed + this.paintCounter * 2) > 0.9 ? 26 : 0;
+      return {
+        r: clampByte(base.r + delta + glint),
+        g: clampByte(base.g + delta + glint),
+        b: clampByte(base.b + delta + glint),
+      };
+    }
+
+    if (isMoltenLiquid(material)) {
+      const palette =
+        material === MOLTEN_GOLD
+          ? MOLTEN_GOLD_PALETTE
+          : material === MOLTEN_QUARTZ
+            ? MOLTEN_QUARTZ_PALETTE
+            : material === MOLTEN_IRON
+              ? MOLTEN_IRON_PALETTE
+              : MOLTEN_COPPER_PALETTE;
+      const bandPos = (this.paintCounter * 0.004 + y * 0.07 + x * 0.04) % palette.length;
+      const base = palette[Math.abs(Math.floor(bandPos)) % palette.length];
+      const delta = (noise - 0.5) * 16;
+      return {
+        r: clampByte(base.r + delta),
+        g: clampByte(base.g + delta * 0.85),
+        b: clampByte(base.b + delta * 0.6),
+      };
     }
 
     if (material === LAVA) {
@@ -1313,14 +1614,14 @@ export class SandEngine {
         this.colB[i] = c.b;
 
         this.fireLife[i] = 0;
-        if (material === SAND || material === COAL || material === COMPOST) {
+        if (isHeavyGranular(material)) {
           this.vx[i] = (Math.random() - 0.5) * 0.12;
           this.vy[i] = 0.2 + Math.random() * 0.25;
         } else if (material === WATER) {
           this.vx[i] = 0;
           this.vy[i] = 0.25 + Math.random() * 0.2;
           this.waterDir[i] = Math.random() < 0.5 ? -1 : 1;
-        } else if (material === LAVA) {
+        } else if (material === LAVA || isMoltenLiquid(material)) {
           this.vx[i] = 0;
           this.vy[i] = 0.14 + Math.random() * 0.1;
           this.waterDir[i] = Math.random() < 0.5 ? -1 : 1;
@@ -1432,11 +1733,41 @@ export class SandEngine {
         const gy = top + ly;
         if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) continue;
         const i = this.idx(gx, gy);
-        const bevel = ly === 0 || lx === 0 ? 34 : ly === TILE_SIZE - 1 || lx === TILE_SIZE - 1 ? -34 : 0;
-        const shade = bevel + (hash2D(gx, gy, this.seed + 19) - 0.5) * 18;
-        this.colR[i] = clampByte(r + shade);
-        this.colG[i] = clampByte(g + shade);
-        this.colB[i] = clampByte(b + shade);
+        const isTopLeft = ly === 0 || lx === 0;
+        const isBottomRight = ly === TILE_SIZE - 1 || lx === TILE_SIZE - 1;
+        const isInner = !isTopLeft && !isBottomRight;
+        const bevel = isTopLeft && isBottomRight ? -12 : isBottomRight ? -54 : isTopLeft ? 50 : -14;
+        const shade = bevel + (hash2D(gx, gy, this.seed + 19) - 0.5) * 12;
+        if (mat === ROCK) {
+          const speck = hash2D(gx + 17, gy + 29, this.seed + 31);
+          const isCopper = speck > 0.87;
+          const pick = isCopper
+            ? ROCK_COPPER_PALETTE[Math.floor(speck * 100) % ROCK_COPPER_PALETTE.length]
+            : ROCK_PALETTE[Math.floor(hash2D(gx + 3, gy + 7, this.seed + 23) * ROCK_PALETTE.length) % ROCK_PALETTE.length];
+          const tone = isCopper ? 0.82 : 0.64;
+          const faceShift = isInner ? -6 : 0;
+          this.colR[i] = clampByte(pick.r * tone + shade + faceShift);
+          this.colG[i] = clampByte(pick.g * tone + shade + faceShift);
+          this.colB[i] = clampByte(pick.b * tone + shade + faceShift);
+        } else if (isMeltableOre(mat)) {
+          const glint = hash2D(gx + 13, gy + 23, this.seed + 41) > 0.84 ? 28 : 0;
+          const tone = 0.68;
+          this.colR[i] = clampByte(r * tone + shade + glint);
+          this.colG[i] = clampByte(g * tone + shade + glint);
+          this.colB[i] = clampByte(b * tone + shade + glint);
+        } else if (isMoltenLiquid(mat)) {
+          const vein = hash2D(gx + 7, gy + 19, this.seed + 47) > 0.72 ? 22 : 0;
+          const tone = 0.74;
+          const faceShift = isInner ? 6 : 0;
+          this.colR[i] = clampByte(r * tone + shade + vein + faceShift);
+          this.colG[i] = clampByte(g * tone + shade + vein * 0.7 + faceShift * 0.6);
+          this.colB[i] = clampByte(b * tone + shade + vein * 0.4 + faceShift * 0.3);
+        } else {
+          const tone = 0.68;
+          this.colR[i] = clampByte(r * tone + shade);
+          this.colG[i] = clampByte(g * tone + shade);
+          this.colB[i] = clampByte(b * tone + shade);
+        }
       }
     }
     this.terrain.set(key, { tx: left, ty: top, mat, hp: TERRAIN_LIFE[mat], mining: false, idle: 0 });
@@ -1660,7 +1991,7 @@ export class SandEngine {
     this.terrain.delete(key);
     this.terrainVersion += 1;
     if (this.slimeMineKey === key) {
-      // Al destruir el bloque, el slime se queda justo donde estaba
+      // Al destruir el bloque, termina el taladrado y vuelve a afectarle la gravedad
       this.slimeMineKey = null;
       this.slimeMiningNow = false;
       this.slimeTargetX = null;
@@ -1668,6 +1999,8 @@ export class SandEngine {
       this.slimePath = [];
       this.slimePathIdx = 0;
       this.slimePathTargetCell = -1;
+      this.slimeStickTimer = 0;
+      this.slimeStickSide = 'none';
       this.slimeVx = 0;
       this.slimeVy = 0;
     }
@@ -2014,6 +2347,14 @@ export class SandEngine {
     this.slimeTargetY = null;
     this.slimeMineKey = null;
     this.slimeMiningNow = false;
+    this.slimeHolding = false;
+    this.slimeWebActive = false;
+    this.slimeWebOmega = 0;
+    this.slimeWebSpeed = 0;
+    this.slimeWebVisualCurve = 0;
+    this.slimeLaunched = false;
+    this.slimeStickTimer = 0;
+    this.slimeStickSide = 'none';
     this.slimeJumpCount = 0;
     this.slimeWasNearSurface = false;
     this.slimeLastJumpTime = -999;
@@ -2073,11 +2414,257 @@ export class SandEngine {
     this.slimeTargetY = null;
     this.slimeMineKey = null;
     this.slimeMiningNow = false;
+    this.slimeHolding = false;
+    this.slimeWebActive = false;
+    this.slimeWebOmega = 0;
+    this.slimeWebSpeed = 0;
+    this.slimeWebVisualCurve = 0;
+    this.slimeLaunched = false;
+    this.slimeStickTimer = 0;
+    this.slimeStickSide = 'none';
     this.slimeJumpCount = 0;
     this.slimeWasNearSurface = false;
     this.slimeLastJumpTime = -999;
     this.slimePath = [];
     this.slimePathTargetCell = -1;
+  }
+
+  getSlimeWebState(): { x0: number; y0: number; x1: number; y1: number; curve: number } | null {
+    if (!this.slimeActive || !this.slimeWebActive) return null;
+    if (Math.hypot(this.slimeWebX - this.slimeX, this.slimeWebY - this.slimeY) < 1.2) return null;
+    return {
+      x0: this.slimeX,
+      y0: this.slimeY,
+      x1: this.slimeWebX,
+      y1: this.slimeWebY,
+      curve: this.slimeWebVisualCurve,
+    };
+  }
+
+  private getSlimeWebAnchor(tx: number, ty: number): { x: number; y: number; clear: boolean } {
+    const cx = Math.max(2, Math.min(this.width - 2, tx));
+    const cy = Math.max(2, Math.min(this.height - 2, ty));
+    if (!this.hasTerrainAt(cx, cy)) {
+      return { x: cx, y: cy, clear: this.hasClearTerrainLine(this.slimeX, this.slimeY, cx, cy) };
+    }
+    // Si el dedo está dentro de un bloque de terreno, anclar en la cara frontal si no hay otro terreno en medio
+    const dx = this.slimeX - cx;
+    const dy = this.slimeY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.5) return { x: cx, y: cy, clear: false };
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const maxMarch = Math.min(dist, TILE_SIZE + 2.5);
+    for (let d = 0.75; d <= maxMarch; d += 0.75) {
+      const px = cx + ux * d;
+      const py = cy + uy * d;
+      if (!this.hasTerrainAt(px, py)) {
+        const ax = Math.max(2, Math.min(this.width - 2, px));
+        const ay = Math.max(2, Math.min(this.height - 2, py));
+        return { x: ax, y: ay, clear: this.hasClearTerrainLine(this.slimeX, this.slimeY, ax, ay) };
+      }
+    }
+    return { x: cx, y: cy, clear: false };
+  }
+
+  private isSlimeAnchorTile(left: number, top: number): boolean {
+    if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return false;
+    const key = `${left},${top}`;
+    if (
+      this.terrain.has(key) ||
+      this.blockTiles.has(key) ||
+      this.conveyors.has(key) ||
+      this.hoppers.has(key) ||
+      this.filters.has(key)
+    ) {
+      return true;
+    }
+    const W = this.width;
+    const H = this.height;
+    const x0 = Math.max(0, left);
+    const x1 = Math.min(W - 1, left + TILE_SIZE - 1);
+    const y0 = Math.max(0, top);
+    const y1 = Math.min(H - 1, top + TILE_SIZE - 1);
+    for (let y = y0; y <= y1; y++) {
+      const row = y * W;
+      for (let x = x0; x <= x1; x++) {
+        if (this.rigidMask[row + x] !== 0) return true;
+      }
+    }
+    return false;
+  }
+
+  private trySnapSlimeToNearbyBlock(refX: number, refY: number): boolean {
+    const collHW = 1.95;
+    const collHH = 1.95;
+    const origin = SandEngine.getTileOrigin(refX, refY, this.height);
+    const candidates: Array<{ left: number; top: number; dist: number }> = [];
+
+    const checkTile = (left: number, top: number, bias: number) => {
+      if (!this.isSlimeAnchorTile(left, top)) return;
+      const cx = left + TILE_SIZE * 0.5;
+      const cy = top + TILE_SIZE * 0.5;
+      candidates.push({ left, top, dist: Math.hypot(cx - refX, cy - refY) + bias });
+    };
+
+    checkTile(origin.left, origin.top, -10);
+    if (candidates.length === 0) {
+      for (const [dx, dy] of [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ]) {
+        checkTile(origin.left + dx * TILE_SIZE, origin.top + dy * TILE_SIZE, 0);
+      }
+    }
+    if (candidates.length === 0) {
+      for (const [dx, dy] of [
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1],
+      ]) {
+        checkTile(origin.left + dx * TILE_SIZE, origin.top + dy * TILE_SIZE, 1.5);
+      }
+    }
+    if (candidates.length === 0) return false;
+
+    candidates.sort((a, b) => a.dist - b.dist);
+    const chosen = candidates[0];
+    const bcx = chosen.left + TILE_SIZE * 0.5;
+    const bcy = chosen.top + TILE_SIZE * 0.5;
+
+    const faces = [
+      { x: bcx, y: chosen.top - collHH - 0.1, nx: 0, ny: 1 },
+      { x: bcx, y: chosen.top + TILE_SIZE + collHH + 0.1, nx: 0, ny: -1 },
+      { x: chosen.left - collHW - 0.1, y: bcy, nx: 1, ny: 0 },
+      { x: chosen.left + TILE_SIZE + collHW + 0.1, y: bcy, nx: -1, ny: 0 },
+    ];
+
+    let best: { x: number; y: number; nx: number; ny: number; score: number } | null = null;
+    for (const f of faces) {
+      if (f.x < collHW || f.x > this.width - collHW || f.y < collHH || f.y > this.height - collHH) continue;
+      if (this.slimeOverlapsTerrain(f.x, f.y, collHW, collHH)) continue;
+      // Preferir la cara más cercana al dedo; en empate, la más cercana al slime
+      const score = Math.hypot(f.x - refX, f.y - refY) + Math.hypot(f.x - this.slimeX, f.y - this.slimeY) * 0.2;
+      if (!best || score < best.score) best = { ...f, score };
+    }
+
+    if (!best) return false;
+
+    // Solo permitir un salto corto y con visión directa desde la posición real del slime (nunca teletransportar)
+    const hopDist = Math.hypot(best.x - this.slimeX, best.y - this.slimeY);
+    if (hopDist > 12 || !this.hasClearTerrainLine(this.slimeX, this.slimeY, best.x, best.y)) {
+      return false;
+    }
+
+    this.slimeX = best.x;
+    this.slimeY = best.y;
+    this.slimeVx = 0;
+    this.slimeVy = 0;
+    const dotGrav = best.nx * this.gravX + best.ny * this.gravY;
+    this.slimeStickSide = dotGrav > 0.55 ? 'floor' : dotGrav < -0.55 ? 'ceiling' : 'wall';
+    this.slimeStickSupX = best.nx;
+    this.slimeStickSupY = best.ny;
+    this.slimeStickTimer = 3.0;
+    this.slimeSquash = 1.4;
+    return true;
+  }
+
+  startSlimeHold(gx: number, gy: number, isDrill: boolean): void {
+    if (!this.slimeActive) return;
+    const tx = Math.max(2, Math.min(this.width - 2, gx));
+    const ty = Math.max(2, Math.min(this.height - 2, gy));
+    this.slimeHolding = true;
+    this.slimeHoldX = tx;
+    this.slimeHoldY = ty;
+    this.slimeLaunched = false;
+    this.slimeWebSpeed = Math.min(28, Math.hypot(this.slimeVx, this.slimeVy) * 0.4);
+    this.slimeStickTimer = 0;
+    this.slimeStickSide = 'none';
+    if (isDrill) {
+      this.setSlimeMineTarget(tx, ty, true);
+    } else {
+      this.setSlimeTarget(tx, ty, false);
+    }
+  }
+
+  updateSlimeHold(gx: number, gy: number, isDrill: boolean): void {
+    if (!this.slimeActive || !this.slimeHolding) return;
+    const tx = Math.max(2, Math.min(this.width - 2, gx));
+    const ty = Math.max(2, Math.min(this.height - 2, gy));
+    const moved = Math.hypot(tx - this.slimeHoldX, ty - this.slimeHoldY);
+    this.slimeHoldX = tx;
+    this.slimeHoldY = ty;
+    if (isDrill) {
+      const origin = SandEngine.getTileOrigin(tx, ty, this.height);
+      const tile = this.terrain.get(`${origin.left},${origin.top}`);
+      if (tile) {
+        this.setSlimeMineTarget(tx, ty, true);
+      } else {
+        // Arrastrar el taladro por espacio vacío también mueve/arrastra al slime con el hilo
+        this.slimeMineKey = null;
+        this.slimeMiningNow = false;
+        this.slimeTargetX = tx;
+        this.slimeTargetY = ty;
+        if (!this.slimeWebActive && moved > 3.5) {
+          this.rebuildSlimePath();
+        }
+      }
+    } else {
+      this.slimeMineKey = null;
+      this.slimeMiningNow = false;
+      this.slimeTargetX = tx;
+      this.slimeTargetY = ty;
+      if (!this.slimeWebActive && moved > 3.5) {
+        this.rebuildSlimePath();
+      }
+    }
+  }
+
+  releaseSlimeHold(): void {
+    if (!this.slimeHolding) return;
+    const refX = this.slimeHoldX;
+    const refY = this.slimeHoldY;
+    const hadActiveMine = this.slimeMineKey !== null;
+    this.slimeHolding = false;
+    this.slimeWebActive = false;
+    this.slimeWebOmega = 0;
+    this.slimeWebSpeed = 0;
+    this.slimeWebVisualCurve = 0;
+
+    if (!hadActiveMine) {
+      this.slimeTargetX = null;
+      this.slimeTargetY = null;
+      this.slimePath = [];
+      this.slimePathIdx = 0;
+      this.slimePathTargetCell = -1;
+      const speed = Math.hypot(this.slimeVx, this.slimeVy);
+      if (speed >= 36) {
+        // Impulso elástico al soltar en movimiento para poder lanzarlo hacia techos o paredes
+        const boost = 1.12;
+        const nextSpeed = Math.min(185, speed * boost);
+        const scale = nextSpeed / speed;
+        this.slimeVx *= scale;
+        this.slimeVy *= scale;
+        this.slimeStickTimer = 0;
+        this.slimeStickSide = 'none';
+        this.slimeLaunched = true;
+      } else if (!this.trySnapSlimeToNearbyBlock(refX, refY)) {
+        this.slimeStickTimer = 0;
+        this.slimeStickSide = 'none';
+        this.slimeLaunched = false;
+      } else {
+        this.slimeLaunched = false;
+      }
+    } else {
+      this.slimeLaunched = false;
+      const mineTile = this.terrain.get(this.slimeMineKey!);
+      if (mineTile && this.canSlimeMineTileFrom(this.slimeX, this.slimeY, mineTile, SandEngine.SLIME_MINE_REACH)) {
+        this.trySnapSlimeToNearbyBlock(refX, refY);
+      }
+    }
   }
 
   setSlimeTarget(gx: number, gy: number, preserveMine = false): void {
@@ -2553,7 +3140,7 @@ export class SandEngine {
     const gnx = this.gravX;
     const gny = this.gravY;
     let blocked = false;
-    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 1.2));
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 0.5));
     const sx = dx / steps;
     const sy = dy / steps;
 
@@ -2646,11 +3233,10 @@ export class SandEngine {
     const collHW = 1.95;
     const collHH = 1.95;
 
-    // Permitir atravesar bloques rígidos, cintas y tolvas cuando el destino está debajo (a favor de la gravedad)
+    // Los bloques fijos que no son de terreno son andamios: se atraviesan al moverse y sirven de apoyo quieto
     const wantPassThrough =
-      this.slimeTargetX !== null &&
-      this.slimeTargetY !== null &&
-      (this.slimeTargetX - this.slimeX) * gnx + (this.slimeTargetY - this.slimeY) * gny > 3.5;
+      this.slimeWebActive ||
+      (this.slimeTargetX !== null && this.slimeTargetY !== null);
     const insideNonTerrain =
       !this.slimeOverlapsTerrain(this.slimeX, this.slimeY, collHW, collHH) &&
       this.slimeOverlapsSurface(this.slimeX, this.slimeY, collHW, collHH);
@@ -2704,8 +3290,8 @@ export class SandEngine {
     this.slimeWasNearSurface = nearSurface;
 
     const wasGrounded = this.slimeGrounded;
-    this.slimeGrounded = nearGround;
-    if (!wasGrounded && nearGround && Math.hypot(this.slimeVx, this.slimeVy) > 30) {
+    this.slimeGrounded = !this.slimeWebActive && nearGround;
+    if (!this.slimeWebActive && !wasGrounded && nearGround && Math.hypot(this.slimeVx, this.slimeVy) > 30) {
       this.slimeSquash = Math.min(2.6, Math.hypot(this.slimeVx, this.slimeVy) * 0.025);
     }
 
@@ -2839,6 +3425,198 @@ export class SandEngine {
       }
     }
 
+    // Telaraña / gancho celeste mientras se mantiene click con visión directa (sin terreno entremedio)
+    if (this.slimeHolding && !this.slimeMiningNow) {
+      const anchor = this.getSlimeWebAnchor(this.slimeHoldX, this.slimeHoldY);
+      if (anchor.clear) {
+        this.slimePath = [];
+        this.slimePathIdx = 0;
+        this.slimeJumpCount = 0;
+        if (!this.slimeWebActive) {
+          this.slimeWebActive = true;
+          this.slimeWebX = anchor.x;
+          this.slimeWebY = anchor.y;
+          const dx = this.slimeX - anchor.x;
+          const dy = this.slimeY - anchor.y;
+          const dist = Math.hypot(dx, dy);
+          this.slimeWebLen = dist;
+          this.slimeWebStartDist = Math.max(8, dist);
+          this.slimeWebSpeed = Math.min(28, Math.hypot(this.slimeVx, this.slimeVy) * 0.4);
+          this.slimeWebAngle = Math.atan2(dy, dx);
+          this.slimeWebVisualCurve = 0;
+          if (dist >= 8) {
+            const tx = -Math.sin(this.slimeWebAngle);
+            const ty = Math.cos(this.slimeWebAngle);
+            const tangVel = this.slimeVx * tx + this.slimeVy * ty;
+            const gravSide = gnx * tx + gny * ty;
+            const swingSign = Math.abs(gravSide) > 0.15 ? Math.sign(gravSide) : this.slimeFacing >= 0 ? -1 : 1;
+            if (Math.abs(tangVel) > 12) {
+              this.slimeWebOmega = Math.max(-4.5, Math.min(4.5, tangVel / Math.max(12, dist)));
+            } else {
+              // Impulso inicial tipo péndulo: más suave si la gravedad ya tira de lado, más marcado en vertical
+              this.slimeWebOmega = Math.abs(gravSide) < 0.3 ? swingSign * 2.0 : swingSign * 0.9;
+            }
+          } else {
+            this.slimeWebOmega = 0;
+          }
+        } else if (Math.hypot(anchor.x - this.slimeWebX, anchor.y - this.slimeWebY) > 0.25) {
+          const prevLen = this.slimeWebLen;
+          this.slimeWebX = anchor.x;
+          this.slimeWebY = anchor.y;
+          const dx = this.slimeX - anchor.x;
+          const dy = this.slimeY - anchor.y;
+          const dist = Math.hypot(dx, dy);
+          this.slimeWebLen = dist;
+          this.slimeWebAngle = Math.atan2(dy, dx);
+          if (dist > prevLen + 0.5) {
+            // Pequeño empujón elástico cuando el usuario estira la telaraña
+            this.slimeWebSpeed = Math.min(125, this.slimeWebSpeed + (dist - prevLen) * 3.5);
+          }
+          if (dist > this.slimeWebStartDist) this.slimeWebStartDist = dist;
+        }
+
+        // Aceleración elástica suave de la telaraña: arranca progresivamente y gana tensión al estirarse
+        const baseMax = heldArea > 0 ? 74 : 96;
+        const stretch = Math.max(0, this.slimeWebLen - 12);
+        const targetSpeed = Math.max(
+          baseMax * 0.8,
+          Math.min(baseMax + 26, baseMax * 0.78 + this.slimeWebStartDist * 0.32 + stretch * 0.12)
+        );
+        const accel = 155 + Math.min(95, stretch * 4);
+        if (this.slimeWebSpeed < targetSpeed) {
+          this.slimeWebSpeed = Math.min(targetSpeed, this.slimeWebSpeed + accel * dt);
+        } else {
+          this.slimeWebSpeed = Math.max(targetSpeed, this.slimeWebSpeed - 120 * dt);
+        }
+        const pullSpeed = this.slimeWebSpeed;
+
+        const dxToAnchor = anchor.x - this.slimeX;
+        const dyToAnchor = anchor.y - this.slimeY;
+        if (Math.hypot(dxToAnchor, dyToAnchor) > 0.6) {
+          this.slimeFacing = dxToAnchor * tanX + dyToAnchor * tanY >= 0 ? 1 : -1;
+        }
+
+        if (this.slimeWebLen <= 2.4) {
+          const oldX = this.slimeX;
+          const oldY = this.slimeY;
+          this.moveSlimeAxis(dxToAnchor, dyToAnchor, collHW, collHH, true);
+          const invDt = 1 / Math.max(0.001, dt);
+          const rawVx = Math.max(-185, Math.min(185, (this.slimeX - oldX) * invDt));
+          const rawVy = Math.max(-185, Math.min(185, (this.slimeY - oldY) * invDt));
+          // Suavizar la velocidad de arrastre para conservar el impulso al soltar el dedo
+          const velBlend = Math.min(1, dt * 16);
+          this.slimeVx += (rawVx - this.slimeVx) * velBlend;
+          this.slimeVy += (rawVy - this.slimeVy) * velBlend;
+          this.slimeWebOmega = 0;
+          this.slimeWebLen = Math.hypot(this.slimeX - anchor.x, this.slimeY - anchor.y);
+          this.slimeWebSpeed = Math.min(48, Math.hypot(this.slimeVx, this.slimeVy) * 0.5);
+        } else {
+          const oldX = this.slimeX;
+          const oldY = this.slimeY;
+          const tangX = -Math.sin(this.slimeWebAngle);
+          const tangY = Math.cos(this.slimeWebAngle);
+          const tangGrav = gnx * tangX + gny * tangY;
+          const alpha = (tangGrav * 290) / Math.max(10, this.slimeWebLen);
+          this.slimeWebOmega = Math.max(
+            -4.8,
+            Math.min(4.8, (this.slimeWebOmega + alpha * dt) * Math.pow(0.45, dt))
+          );
+          this.slimeWebLen = Math.max(0, this.slimeWebLen - pullSpeed * dt);
+          const swingScale = Math.min(1, this.slimeWebLen / 8);
+          this.slimeWebAngle += this.slimeWebOmega * swingScale * dt;
+
+          const desX = anchor.x + Math.cos(this.slimeWebAngle) * this.slimeWebLen;
+          const desY = anchor.y + Math.sin(this.slimeWebAngle) * this.slimeWebLen;
+          const blockedByTerrain = this.moveSlimeAxis(desX - oldX, desY - oldY, collHW, collHH, true);
+          if (blockedByTerrain) {
+            const ndx = this.slimeX - anchor.x;
+            const ndy = this.slimeY - anchor.y;
+            this.slimeWebLen = Math.hypot(ndx, ndy);
+            this.slimeWebAngle = Math.atan2(ndy, ndx);
+            // Fricción muy baja al rozar terreno durante el vuelo para evitar saltitos y agarres indeseados
+            this.slimeWebOmega *= 0.85;
+          }
+          const invDt = 1 / Math.max(0.001, dt);
+          const rawVx = Math.max(-185, Math.min(185, (this.slimeX - oldX) * invDt));
+          const rawVy = Math.max(-185, Math.min(185, (this.slimeY - oldY) * invDt));
+          const velBlend = Math.min(1, dt * 20);
+          this.slimeVx += (rawVx - this.slimeVx) * velBlend;
+          this.slimeVy += (rawVy - this.slimeVy) * velBlend;
+        }
+
+        // Mantener forma suspendida alineada con la gravedad: no intentar pegarse a paredes hasta soltar el dedo
+        this.slimeHasSupport = false;
+        this.slimeSupX = gnx;
+        this.slimeSupY = gny;
+        this.slimeGravVisualAngle = SandEngine.lerpAngle(this.slimeGravVisualAngle, targetGravAngle, Math.min(1, dt * 11));
+        this.slimeBaseAngle = SandEngine.lerpAngle(this.slimeBaseAngle, targetGravAngle, Math.min(1, dt * 14));
+        const availW = this.measureSlimeClearance(this.slimeX, this.slimeY, 14, true);
+        const availH = this.measureSlimeClearance(this.slimeX, this.slimeY, 14, false);
+        const breathe = Math.sin(this.slimeTime * 3.4) * 0.35;
+        const moveStretch = Math.min(1.8, Math.hypot(this.slimeVx, this.slimeVy) * 0.014);
+        let targetW = baseW + breathe + this.slimeSquash;
+        let targetH = baseH - breathe - this.slimeSquash * 0.8 + moveStretch;
+        if (availH < targetH) {
+          targetH = Math.max(3.5, Math.min(targetH, availH - 0.1));
+          targetW = Math.min(availW, Math.max(targetW, Math.min(18, ((baseW * baseH) / targetH) * 0.5)));
+        }
+        if (availW < targetW) {
+          targetW = Math.max(3.5, Math.min(targetW, availW - 0.1));
+          targetH = Math.min(availH, Math.max(targetH, Math.min(18, ((baseW * baseH) / targetW) * 0.5)));
+        }
+        const lerp = Math.min(1, dt * 14);
+        this.slimeW += (targetW - this.slimeW) * lerp;
+        this.slimeH += (targetH - this.slimeH) * lerp;
+        return;
+      } else {
+        this.slimeWebActive = false;
+        this.slimeWebOmega = 0;
+        this.slimeWebSpeed = 0;
+        this.slimeWebVisualCurve = 0;
+      }
+    } else if (this.slimeWebActive) {
+      this.slimeWebActive = false;
+      this.slimeWebOmega = 0;
+      this.slimeWebSpeed = 0;
+      this.slimeWebVisualCurve = 0;
+    }
+
+    // Actualizar adherencia temporal de 3 segundos tras soltar sobre/junto a un bloque o chocar lanzado
+    let stickActive = false;
+    if (this.slimeStickTimer > 0 && !this.slimeHolding && !this.slimeMiningNow && this.slimeTargetX === null) {
+      const checkX = this.slimeX + this.slimeStickSupX * 2.2;
+      const checkY = this.slimeY + this.slimeStickSupY * 2.2;
+      const hitBound =
+        checkX <= collHW || checkX >= W - collHW || checkY <= collHH || checkY >= H - collHH;
+      const stillSupported =
+        hitBound ||
+        this.slimeOverlapsSurface(checkX, checkY, collHW + 0.6, collHH + 0.6);
+      if (!stillSupported) {
+        this.slimeStickTimer = 0;
+        this.slimeStickSide = 'none';
+      } else {
+        this.slimeStickTimer = Math.max(0, this.slimeStickTimer - dt);
+        if (this.slimeStickTimer > 0) {
+          stickActive = true;
+          supX = this.slimeStickSupX;
+          supY = this.slimeStickSupY;
+          hasSupport = true;
+          this.slimeSupX = supX;
+          this.slimeSupY = supY;
+          this.slimeHasSupport = true;
+        } else {
+          const prevSide = this.slimeStickSide;
+          this.slimeStickSide = 'none';
+          if (prevSide === 'ceiling') {
+            // Al terminar los 3 s en el techo, se despega y cae por gravedad
+            this.moveSlimeAxis(gnx * 1.4, gny * 1.4, collHW, collHH, false);
+            this.slimeVx = gnx * 16;
+            this.slimeVy = gny * 16;
+          }
+        }
+      }
+    }
+
     if (wpX !== null && wpY !== null) {
       const dx = wpX - this.slimeX;
       const dy = wpY - this.slimeY;
@@ -2880,6 +3658,18 @@ export class SandEngine {
         this.slimeVx = gnx * nextGrav + tanX * desiredTan;
         this.slimeVy = gny * nextGrav + tanY * desiredTan;
       }
+    } else if (this.slimeMiningNow && this.slimeMineKey !== null) {
+      // Mientras taladra un bloque de pared o techo, la gravedad no lo hace caer
+      this.slimeVx = 0;
+      this.slimeVy = 0;
+    } else if (stickActive) {
+      // Pegado fijo durante los 3 s después de soltarlo en/junto a un bloque
+      this.slimeVx = 0;
+      this.slimeVy = 0;
+    } else if (this.slimeLaunched) {
+      // Recién lanzado con la telaraña: conservar el impulso bajo gravedad hasta chocar y pegarse
+      this.slimeVx = Math.max(-185, Math.min(185, this.slimeVx + gnx * 180 * dt));
+      this.slimeVy = Math.max(-185, Math.min(185, this.slimeVy + gny * 180 * dt));
     } else if (nearGround) {
       // Alta fricción en el suelo para frenar de inmediato sin patinar
       const damp = Math.pow(0.0001, dt);
@@ -2909,8 +3699,38 @@ export class SandEngine {
 
     const prevX = this.slimeX;
     const prevY = this.slimeY;
-    const blocked = this.moveSlimeAxis(this.slimeVx * dt, this.slimeVy * dt, collHW, collHH, wantPassThrough);
-    if (blocked && wpX !== null && wpY !== null && Math.hypot(this.slimeX - prevX, this.slimeY - prevY) < 0.08 * dt * 60) {
+    const desDx = this.slimeVx * dt;
+    const desDy = this.slimeVy * dt;
+    const blocked = this.moveSlimeAxis(desDx, desDy, collHW, collHH, wantPassThrough);
+    if (this.slimeLaunched && blocked) {
+      const movedX = Math.abs(this.slimeX - prevX);
+      const movedY = Math.abs(this.slimeY - prevY);
+      const hitX = Math.abs(desDx) > 0.001 && movedX < Math.abs(desDx) * 0.7;
+      const hitY = Math.abs(desDy) > 0.001 && movedY < Math.abs(desDy) * 0.7;
+      let nx = 0;
+      let ny = 0;
+      if (hitY && (!hitX || Math.abs(this.slimeVy) >= Math.abs(this.slimeVx))) {
+        ny = desDy >= 0 ? 1 : -1;
+      } else if (hitX) {
+        nx = desDx >= 0 ? 1 : -1;
+      }
+      if (nx !== 0 || ny !== 0) {
+        const dotGrav = nx * gnx + ny * gny;
+        this.slimeStickSide = dotGrav > 0.55 ? 'floor' : dotGrav < -0.55 ? 'ceiling' : 'wall';
+        this.slimeStickSupX = nx;
+        this.slimeStickSupY = ny;
+        this.slimeStickTimer = 3.0;
+        this.slimeHasSupport = true;
+        this.slimeSupX = nx;
+        this.slimeSupY = ny;
+        supX = nx;
+        supY = ny;
+        this.slimeSquash = Math.min(2.6, Math.max(1.4, Math.hypot(this.slimeVx, this.slimeVy) * 0.02));
+        this.slimeVx = 0;
+        this.slimeVy = 0;
+        this.slimeLaunched = false;
+      }
+    } else if (blocked && wpX !== null && wpY !== null && Math.hypot(this.slimeX - prevX, this.slimeY - prevY) < 0.08 * dt * 60) {
       // Pequeño empuje hacia el centro del waypoint para no atascarse en esquinas de 5×5
       const stepX = wpX - this.slimeX;
       const stepY = wpY - this.slimeY;
@@ -3399,7 +4219,7 @@ export class SandEngine {
     const m = this.mat[inwardIdx];
     if (m === EMPTY) return true;
     if (mode === 'solid') {
-      return m === WATER || m === OIL || m === LAVA || m === ACID || m === STEAM || m === GAS;
+      return m === WATER || m === OIL || m === LAVA || m === ACID || m === STEAM || m === GAS || isMoltenLiquid(m);
     }
     if (mode === 'liquid') {
       return m === STEAM || m === GAS;
@@ -3625,6 +4445,8 @@ export class SandEngine {
       m !== SNOW &&
       m !== LEAVES &&
       m !== COAL &&
+      m !== ROCK &&
+      !isMeltableOre(m) &&
       m !== COMPOST &&
       m !== MIX &&
       m !== WATER &&
@@ -4430,11 +5252,31 @@ export class SandEngine {
   scoopSquare(cx: number, cy: number, size: number): number {
     const s = Math.max(1, Math.round(size));
     const { left, top } = SandEngine.getSquareOrigin(cx, cy, s);
-    const minX = Math.max(0, left);
-    const maxX = Math.min(this.width - 1, left + s - 1);
-    const minY = Math.max(0, top);
-    const maxY = Math.min(this.height - 1, top + s - 1);
+    let minX = Math.max(0, left);
+    let maxX = Math.min(this.width - 1, left + s - 1);
+    let minY = Math.max(0, top);
+    let maxY = Math.min(this.height - 1, top + s - 1);
     if (minX > maxX || minY > maxY) return 0;
+
+    // Con el slime activo, la mano por sí sola no atrapa ni teletransporta nada:
+    // solo se recogen las partículas/objetos que coinciden con el área del slime dentro del cuadrado.
+    let slimeBoxL = minX;
+    let slimeBoxT = minY;
+    let slimeBoxR = maxX + 1;
+    let slimeBoxB = maxY + 1;
+    if (this.slimeActive) {
+      const hw = this.slimeW * 0.5 + 1.5;
+      const hh = this.slimeH * 0.5 + 1.5;
+      slimeBoxL = Math.floor(this.slimeX - hw);
+      slimeBoxT = Math.floor(this.slimeY - hh);
+      slimeBoxR = Math.ceil(this.slimeX + hw);
+      slimeBoxB = Math.ceil(this.slimeY + hh);
+      minX = Math.max(minX, slimeBoxL);
+      maxX = Math.min(maxX, slimeBoxR - 1);
+      minY = Math.max(minY, slimeBoxT);
+      maxY = Math.min(maxY, slimeBoxB - 1);
+      if (minX > maxX || minY > maxY) return 0;
+    }
 
     const capacity = this.getHandCapacity(s);
     let usedArea = this.getHeldArea();
@@ -4448,7 +5290,7 @@ export class SandEngine {
       const rigidCandidates: RigidObject[] = [];
       for (const obj of this.rigidObjects) {
         if (obj.held) continue;
-        if (!this.doesRigidOverlapRect(obj, left, top, left + s, top + s)) continue;
+        if (!this.doesRigidOverlapRect(obj, minX, minY, maxX + 1, maxY + 1)) continue;
         if (this.slimeActive && !this.hasClearTerrainLine(this.slimeX, this.slimeY, obj.x, obj.y)) continue;
         rigidCandidates.push(obj);
       }
@@ -5626,6 +6468,342 @@ export class SandEngine {
     this.updated[i] = this.tickStamp;
   }
 
+  /** Sólidos metálicos/cristalinos (Oro, Cuarzo, Hierro, Cobre): flotan en lava y se funden tras un tiempo */
+  private stepMeltableOre(x: number, y: number, i: number, mat: PaintableMat): void {
+    const W = this.width;
+    const H = this.height;
+    let touchingLava = false;
+    if (y > 0 && this.mat[(y - 1) * W + x] === LAVA) touchingLava = true;
+    else if (y + 1 < H && this.mat[(y + 1) * W + x] === LAVA) touchingLava = true;
+    else if (x > 0 && this.mat[y * W + (x - 1)] === LAVA) touchingLava = true;
+    else if (x + 1 < W && this.mat[y * W + (x + 1)] === LAVA) touchingLava = true;
+
+    if (touchingLava) {
+      if (this.fireLife[i] === 0) {
+        this.fireLife[i] =
+          mat === QUARTZ
+            ? 140 + Math.floor(Math.random() * 60)
+            : mat === GOLD
+              ? 170 + Math.floor(Math.random() * 60)
+              : mat === COPPER
+                ? 200 + Math.floor(Math.random() * 55)
+                : 220 + Math.floor(Math.random() * 35);
+      } else if (mat !== IRON || Math.random() < 0.65) {
+        this.fireLife[i] -= 1;
+        if (this.fireLife[i] === 0) {
+          const molten = moltenFormOf(mat);
+          if (molten !== null) {
+            const c = this.sampleColor(molten, x, y);
+            this.addCount(mat, -1);
+            this.addCount(molten, 1);
+            this.mat[i] = molten;
+            this.colR[i] = c.r;
+            this.colG[i] = c.g;
+            this.colB[i] = c.b;
+            this.vx[i] = 0;
+            this.vy[i] = 0.15;
+            this.remX[i] = 0;
+            this.remY[i] = 0;
+            this.waterDir[i] = Math.random() < 0.5 ? -1 : 1;
+            this.fireLife[i] = 0;
+            this.updated[i] = this.tickStamp;
+            return;
+          }
+        }
+      }
+    } else if (this.fireLife[i] > 0 && Math.random() < 0.02) {
+      this.fireLife[i] = this.fireLife[i] >= 250 ? 0 : this.fireLife[i] + 1;
+    }
+
+    const [gdx, gdy] = this.gridDown();
+    const ux = x - gdx;
+    const uy = y - gdy;
+    // Si quedó sumergido en lava, flota subiendo suavemente hacia la superficie
+    if (ux >= 0 && ux < W && uy >= 0 && uy < H) {
+      const upIdx = uy * W + ux;
+      if (this.mat[upIdx] === LAVA && this.canSwapMove(i, upIdx)) {
+        if (Math.random() < 0.42) {
+          this.swapCells(i, upIdx);
+          this.vx[upIdx] = 0;
+          this.vy[upIdx] = 0;
+          this.remX[upIdx] = 0;
+          this.remY[upIdx] = 0;
+        }
+        return;
+      }
+      const side = ((this.tickCount + x + y) & 1) === 0 ? -1 : 1;
+      for (const s of [side, -side]) {
+        const dux = ux - gdy * s;
+        const duy = uy + gdx * s;
+        if (dux < 0 || dux >= W || duy < 0 || duy >= H) continue;
+        const diagUpIdx = duy * W + dux;
+        if (this.mat[diagUpIdx] === LAVA && this.canSwapMove(i, diagUpIdx)) {
+          if (Math.random() < 0.3) {
+            this.swapCells(i, diagUpIdx);
+            this.vx[diagUpIdx] = 0;
+            this.vy[diagUpIdx] = 0;
+            this.remX[diagUpIdx] = 0;
+            this.remY[diagUpIdx] = 0;
+          }
+          return;
+        }
+      }
+    }
+
+    // Si descansa sobre la superficie de lava, se queda flotando y apenas se acomoda de lado
+    const bx = x + gdx;
+    const by = y + gdy;
+    if (bx >= 0 && bx < W && by >= 0 && by < H && this.mat[by * W + bx] === LAVA) {
+      this.vx[i] = 0;
+      this.vy[i] = 0;
+      this.remX[i] = 0;
+      this.remY[i] = 0;
+      if (Math.random() < 0.08) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        for (const s of [side, -side]) {
+          const sx = x - gdy * s;
+          const sy = y + gdx * s;
+          if (sx < 0 || sx >= W || sy < 0 || sy >= H) continue;
+          const si = sy * W + sx;
+          if (this.mat[si] === EMPTY && this.canEnterEmpty(mat, si)) {
+            this.swapCells(i, si);
+            return;
+          }
+        }
+      }
+      return;
+    }
+
+    if (this.gravityAngle === 0) {
+      this.stepSand(x, y, i);
+    } else {
+      this.stepSandTilted(x, y, i);
+    }
+  }
+
+  /** Líquidos fundidos (Oro/Cuarzo/Hierro/Cobre Liq): pesados, se hunden en la lava y se nivelan al fondo */
+  private stepMoltenLiquid(x: number, y: number, i: number, mat: PaintableMat): void {
+    const W = this.width;
+    const H = this.height;
+    const canEnter = (src: number, dst: number): boolean => {
+      const m = this.mat[dst];
+      if (
+        m !== EMPTY &&
+        m !== LAVA &&
+        m !== WATER &&
+        m !== OIL &&
+        m !== ACID &&
+        m !== GAS &&
+        m !== STEAM
+      ) {
+        return false;
+      }
+      return this.canSwapMove(src, dst);
+    };
+
+    let pref = this.waterDir[i];
+    if (pref === 0) {
+      pref = ((x + y) & 1) === 0 ? -1 : 1;
+      this.waterDir[i] = pref;
+    }
+
+    const dirs =
+      this.gravityAngle === 0
+        ? ([[0, 1], [pref, 1], [-pref, 1]] as const)
+        : this.pickDownhillNeighbors(this.gravDownDirs, pref);
+
+    const [pDx, pDy] = dirs[0];
+    const pNx = x + pDx;
+    const pNy = y + pDy;
+    if (pNx >= 0 && pNx < W && pNy >= 0 && pNy < H) {
+      const downIdx = pNy * W + pNx;
+      if (canEnter(i, downIdx)) {
+        const tm = this.mat[downIdx];
+        if (tm === EMPTY) {
+          this.remX[i] = 0;
+          const speed = Math.min(2.0, Math.hypot(this.vx[i], this.vy[i]) + 0.14);
+          this.vx[i] = this.gravX * speed;
+          this.vy[i] = this.gravY * speed;
+          const acc = this.remY[i] + speed;
+          const steps = Math.max(1, Math.trunc(acc));
+          this.remY[i] = acc - Math.trunc(acc);
+          let cx = x;
+          let cy = y;
+          let ci = i;
+          for (let k = 0; k < steps; k++) {
+            const nx = cx + pDx;
+            const ny = cy + pDy;
+            if (nx < 0 || nx >= W || ny < 0 || ny >= H) break;
+            const ni = ny * W + nx;
+            if (this.mat[ni] === EMPTY && this.canSwapMove(ci, ni)) {
+              this.swapCells(ci, ni);
+              cx = nx;
+              cy = ny;
+              ci = ni;
+            } else {
+              break;
+            }
+          }
+          return;
+        }
+        // Hundirse suavemente atravesando lava, agua, aceite, ácido o gases
+        const sinkRate = tm === LAVA ? 0.55 : tm === WATER || tm === OIL || tm === ACID ? 0.75 : 1.0;
+        this.vx[i] = 0;
+        this.vy[i] = 0;
+        this.remY[i] += sinkRate;
+        if (this.remY[i] >= 1) {
+          this.remY[i] = 0;
+          this.swapCells(i, downIdx);
+        }
+        return;
+      }
+    }
+
+    this.vx[i] = 0;
+    this.vy[i] = 0;
+    this.remY[i] = 0;
+
+    // Deslizar en diagonal hacia abajo (también atravesando lava/líquidos más ligeros)
+    for (let k = 1; k < Math.min(3, dirs.length); k++) {
+      const [dx, dy] = dirs[k];
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+      const ni = ny * W + nx;
+      if (canEnter(i, ni)) {
+        const rate = this.mat[ni] === EMPTY ? 0.6 : 0.45;
+        this.remX[i] += rate;
+        if (this.remX[i] >= 1) {
+          this.remX[i] = 0;
+          if (k === 2) this.waterDir[i] = -pref;
+          this.swapCells(i, ni);
+        }
+        return;
+      }
+    }
+
+    // Nivelarse en el fondo (por debajo de la lava si está sumergido)
+    const tx = this.gravityAngle === 0 ? -1 : this.gravTanX;
+    const ty = this.gravityAngle === 0 ? 0 : this.gravTanY;
+    const [gdx, gdy] = this.gridDown();
+    const ux = x - gdx;
+    const uy = y - gdy;
+    const buried = ux >= 0 && ux < W && uy >= 0 && uy < H && this.mat[uy * W + ux] === mat;
+
+    const tanStep = (dir: number): { nx: number; ny: number; idx: number } | null => {
+      const nx = x + Math.round(tx * dir);
+      const ny = y + Math.round(ty * dir);
+      if ((nx === x && ny === y) || nx < 0 || nx >= W || ny < 0 || ny >= H) return null;
+      return { nx, ny, idx: ny * W + nx };
+    };
+    const leftAdj = tanStep(-1);
+    const rightAdj = tanStep(1);
+    const leftOpen = leftAdj !== null && canEnter(i, leftAdj.idx);
+    const rightOpen = rightAdj !== null && canEnter(i, rightAdj.idx);
+    if (buried && !leftOpen && !rightOpen) {
+      this.remX[i] = 0;
+      return;
+    }
+
+    const scanSide = (dir: number): { dropDist: number; firstIdx: number } => {
+      let firstIdx = -1;
+      let lastX = x;
+      let lastY = y;
+      for (let step = 1; step <= 32; step++) {
+        const sx = Math.round(x + tx * dir * step);
+        const sy = Math.round(y + ty * dir * step);
+        if (sx < 0 || sx >= W || sy < 0 || sy >= H) break;
+        if (sx === lastX && sy === lastY) continue;
+        const prevIdx = lastY * W + lastX;
+        const sIdx = sy * W + sx;
+        if (this.isDiagonalWallPinch(prevIdx, sIdx)) break;
+        lastX = sx;
+        lastY = sy;
+        const sm = this.mat[sIdx];
+        if (sm !== mat && sm !== EMPTY && sm !== LAVA && sm !== WATER && sm !== OIL && sm !== ACID && sm !== GAS && sm !== STEAM) {
+          break;
+        }
+        const fm = this.filterMask[sIdx];
+        if (fm !== 0 && !(fm & (1 << mat))) break;
+        if (sm !== mat) {
+          if (firstIdx === -1) firstIdx = sIdx;
+          const dx = sx + gdx;
+          const dy = sy + gdy;
+          if (dx >= 0 && dx < W && dy >= 0 && dy < H && canEnter(sIdx, dy * W + dx)) {
+            return { dropDist: step, firstIdx };
+          }
+        }
+      }
+      return { dropDist: -1, firstIdx };
+    };
+
+    const leftScan = scanSide(-1);
+    const rightScan = scanSide(1);
+    let chosenDir = 0;
+    let targetIdx = -1;
+    if (leftScan.dropDist !== -1 && rightScan.dropDist !== -1) {
+      if (leftScan.dropDist < rightScan.dropDist) {
+        chosenDir = -1;
+        targetIdx = leftScan.firstIdx;
+      } else if (rightScan.dropDist < leftScan.dropDist) {
+        chosenDir = 1;
+        targetIdx = rightScan.firstIdx;
+      } else {
+        chosenDir = pref;
+        targetIdx = pref === -1 ? leftScan.firstIdx : rightScan.firstIdx;
+      }
+    } else if (leftScan.dropDist !== -1) {
+      chosenDir = -1;
+      targetIdx = leftScan.firstIdx;
+    } else if (rightScan.dropDist !== -1) {
+      chosenDir = 1;
+      targetIdx = rightScan.firstIdx;
+    }
+
+    if (chosenDir !== 0 && targetIdx !== -1) {
+      this.waterDir[i] = chosenDir;
+      const adj = chosenDir === -1 ? leftAdj : rightAdj;
+      if (adj && canEnter(i, adj.idx)) {
+        const rate = this.mat[adj.idx] === EMPTY ? 0.38 : 0.26;
+        this.remX[i] += rate;
+        if (this.remX[i] >= 1) {
+          this.remX[i] = 0;
+          this.swapCells(i, adj.idx);
+        }
+      } else if (!buried && this.canSwapMove(i, targetIdx)) {
+        this.remX[i] += 0.16;
+        if (this.remX[i] >= 1) {
+          this.remX[i] = 0;
+          this.swapCells(i, targetIdx);
+        }
+      }
+      return;
+    }
+
+    if (!buried && (leftOpen || rightOpen)) {
+      const adjPref = pref === -1 ? leftAdj : rightAdj;
+      const adjOpp = pref === -1 ? rightAdj : leftAdj;
+      if (adjPref && canEnter(i, adjPref.idx)) {
+        this.remX[i] += this.mat[adjPref.idx] === EMPTY ? 0.2 : 0.14;
+        if (this.remX[i] >= 1) {
+          this.remX[i] = 0;
+          this.swapCells(i, adjPref.idx);
+        }
+        return;
+      }
+      if (adjOpp && canEnter(i, adjOpp.idx)) {
+        this.waterDir[i] = -pref;
+        this.remX[i] += this.mat[adjOpp.idx] === EMPTY ? 0.2 : 0.14;
+        if (this.remX[i] >= 1) {
+          this.remX[i] = 0;
+          this.swapCells(i, adjOpp.idx);
+        }
+        return;
+      }
+    }
+    this.remX[i] = 0;
+  }
+
   /** Ácido: líquido que tarda un instante en disolver un píxel y entonces se vuelve gas */
   private stepAcid(x: number, y: number, i: number): void {
     const [dx, dy] = this.gridDown();
@@ -5645,7 +6823,10 @@ export class SandEngine {
         return;
       }
     } else if (target >= 0) {
-      this.fireLife[i] = 20 + Math.floor(Math.random() * 20);
+      this.fireLife[i] =
+        this.mat[target] === ROCK
+          ? 120 + Math.floor(Math.random() * 60)
+          : 20 + Math.floor(Math.random() * 20);
     }
 
     // Caída (hasta 2 celdas); mientras reacciona no se desliza de lado
@@ -5943,9 +7124,12 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === ROCK ||
+          isMeltableOre(m) ||
           m === COMPOST ||
           m === MIX ||
           m === LAVA ||
+          isMoltenLiquid(m) ||
           m === OIL ||
           m === STEAM ||
           m === FIRE ||
@@ -6168,12 +7352,15 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === ROCK ||
+          isMeltableOre(m) ||
           m === COMPOST ||
           m === MIX ||
           m === ACID ||
           m === GAS ||
           m === WATER ||
           m === OIL ||
+          isMoltenLiquid(m) ||
           m === STEAM ||
           m === FIRE ||
           m === SPARK ||
@@ -6396,12 +7583,15 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === ROCK ||
+          isMeltableOre(m) ||
           m === COMPOST ||
           m === MIX ||
           m === ACID ||
           m === GAS ||
           m === WATER ||
           m === LAVA ||
+          isMoltenLiquid(m) ||
           m === STEAM ||
           m === FIRE ||
           m === SPARK ||
@@ -7838,6 +9028,8 @@ export class SandEngine {
           m === SNOW ||
           m === LEAVES ||
           m === COAL ||
+          m === ROCK ||
+          isMeltableOre(m) ||
           m === COMPOST ||
           m === MIX ||
           (m !== EMPTY && m !== mat) ||
@@ -8255,7 +9447,7 @@ export class SandEngine {
             if (x < 0 || x >= W) continue;
             const ci = rowBase + x;
             const m = this.mat[ci];
-            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== COMPOST && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
+            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== ROCK && !isMeltableOre(m) && m !== COMPOST && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
 
             const nx = x + dx;
             if (nx < 0 || nx >= W) continue;
@@ -8296,7 +9488,7 @@ export class SandEngine {
             if (y < 0 || y >= H) continue;
             const ci = y * W + colX;
             const m = this.mat[ci];
-            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== COMPOST && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
+            if ((m !== SAND && m !== SNOW && m !== LEAVES && m !== COAL && m !== ROCK && !isMeltableOre(m) && m !== COMPOST && m !== MIX) || (belt.skipMask & (1 << m)) !== 0 || this.updated[ci] === stamp) continue;
 
             const ny = y + dy;
             if (ny < 0 || ny >= H) continue;
@@ -8391,7 +9583,7 @@ export class SandEngine {
           this.remX[ni] = 0;
           this.remY[ni] = 0;
           if (ejects) {
-            const fast = m === SAND || m === COAL || m === COMPOST || mode === 'liquid';
+            const fast = isHeavyGranular(m) || mode === 'liquid';
             let fwd: number;
             if (mode === 'solid' && exitY === -1) {
               fwd = fast ? 2.0 + Math.random() * 0.35 : 1.12 + Math.random() * 0.22;
@@ -8438,7 +9630,7 @@ export class SandEngine {
               this.vx[topIdx] = (Math.random() - 0.5) * 1.5;
               this.vy[topIdx] = -0.6 - Math.random() * 0.4;
             }
-            const fast = m === SAND || m === COAL || m === COMPOST;
+            const fast = isHeavyGranular(m);
             const scale = pushedLen === 2 ? 0.92 : 0.72;
             const fwd = (fast ? 2.0 + Math.random() * 0.35 : 1.12 + Math.random() * 0.22) * scale;
             const lat = (Math.random() - 0.5) * (fast ? 1.4 : 1.05);
@@ -8911,7 +10103,7 @@ export class SandEngine {
     q[tail++] = startIdx;
 
     const preferUp =
-      moverMat === WATER || moverMat === OIL || moverMat === ACID || moverMat === LAVA || moverMat === STEAM || moverMat === GAS;
+      moverMat === WATER || moverMat === OIL || moverMat === ACID || moverMat === LAVA || isMoltenLiquid(moverMat) || moverMat === STEAM || moverMat === GAS;
     const upX = -this.gravX;
     const upY = -this.gravY;
     const pushLen = Math.hypot(pushX, pushY);
@@ -9414,6 +10606,8 @@ export class SandEngine {
         this.filterMask[ci] !== 0 ||
         m === SAND ||
         m === COAL ||
+        m === ROCK ||
+        isMeltableOre(m) ||
         m === COMPOST ||
         m === MIX ||
         m === SNOW ||
@@ -9422,7 +10616,7 @@ export class SandEngine {
     };
 
     const isGrainMat = (m: number): boolean =>
-      m === SAND || m === COAL || m === COMPOST || m === MIX || m === SNOW || m === LEAVES;
+      m === SAND || m === COAL || m === ROCK || isMeltableOre(m) || m === COMPOST || m === MIX || m === SNOW || m === LEAVES;
 
     const computeGridNormal = (gx: number, gy: number, fn: (nx: number, ny: number) => boolean): [number, number] | null => {
       let nx = 0;
@@ -9562,7 +10756,7 @@ export class SandEngine {
           shouldWake = true;
           break;
         }
-        if (m === WATER || m === OIL || m === LAVA || m === ACID) {
+        if (m === WATER || m === OIL || m === LAVA || m === ACID || isMoltenLiquid(m)) {
           liquidCount += 1;
         }
       }
@@ -10573,8 +11767,10 @@ export class SandEngine {
             continue;
           }
 
-          if (m === SAND || m === COAL || m === COMPOST) {
+          if (m === SAND || m === COAL || m === ROCK || m === COMPOST) {
             this.stepSand(x, y, i);
+          } else if (isMeltableOre(m)) {
+            this.stepMeltableOre(x, y, i, m as PaintableMat);
           } else if (m === WATER) {
             this.stepWater(x, y, i);
           } else if (m === SNOW || m === LEAVES) {
@@ -10583,6 +11779,8 @@ export class SandEngine {
             this.stepMix(x, y, i);
           } else if (m === LAVA) {
             this.stepLava(x, y, i);
+          } else if (isMoltenLiquid(m)) {
+            this.stepMoltenLiquid(x, y, i, m as PaintableMat);
           } else if (m === OIL) {
             this.stepOil(x, y, i);
           } else if (m === ACID) {
@@ -10657,8 +11855,10 @@ export class SandEngine {
         return;
       }
 
-      if (m === SAND || m === COAL || m === COMPOST) {
+      if (m === SAND || m === COAL || m === ROCK || m === COMPOST) {
         this.stepSandTilted(x, y, i);
+      } else if (isMeltableOre(m)) {
+        this.stepMeltableOre(x, y, i, m as PaintableMat);
       } else if (m === WATER) {
         this.stepLiquidTilted(x, y, i, WATER, 0.16, 2.4, 1.0, 0.65, 0.25, 0.5, 0.35);
       } else if (m === SNOW || m === LEAVES) {
@@ -10667,6 +11867,8 @@ export class SandEngine {
         this.stepMixTilted(x, y, i);
       } else if (m === LAVA) {
         this.stepLiquidTilted(x, y, i, LAVA, 0.1, 1.4, 0.45, 0.28, 0.12, 0.22, 0.16);
+      } else if (isMoltenLiquid(m)) {
+        this.stepMoltenLiquid(x, y, i, m as PaintableMat);
       } else if (m === OIL) {
         this.stepLiquidTilted(x, y, i, OIL, 0.14, 2.0, 0.85, 0.52, 0.2, 0.4, 0.28);
       } else if (m === ACID) {
@@ -10745,11 +11947,33 @@ export class SandEngine {
           data[p + 1] = clampByte(this.bgG + (this.colG[i] - this.bgG) * mix);
           data[p + 2] = clampByte(this.bgB + (this.colB[i] - this.bgB) * mix);
           data[p + 3] = 255;
-        } else if ((m === LEAVES && this.fireLife[i] === 0) || m === COAL || m === COMPOST) {
+        } else if ((m === LEAVES && this.fireLife[i] === 0) || m === COAL || m === ROCK || m === COMPOST) {
           const light = y > 0 && this.mat[i - W] === EMPTY ? 12 : 0;
           data[p] = clampByte(this.colR[i] + light);
           data[p + 1] = clampByte(this.colG[i] + light);
           data[p + 2] = clampByte(this.colB[i] + light);
+          data[p + 3] = 255;
+        } else if (isMeltableOre(m)) {
+          // Brillo metálico/cristalino y leve resplandor anaranjado mientras se calienta en lava
+          const topLight = y > 0 && this.mat[i - W] === EMPTY ? 16 : 0;
+          const glint = Math.sin(t * 0.08 + x * 0.65 + y * 0.45) > 0.92 ? 22 : 0;
+          const heat = this.fireLife[i] > 0 ? Math.max(0, 1 - this.fireLife[i] / 220) : 0;
+          const rr = this.colR[i] + topLight + glint;
+          const gg = this.colG[i] + topLight + glint;
+          const bb = this.colB[i] + topLight + glint;
+          data[p] = clampByte(rr + (255 - rr) * heat * 0.58);
+          data[p + 1] = clampByte(gg + (120 - gg) * heat * 0.42);
+          data[p + 2] = clampByte(bb * (1 - heat * 0.5));
+          data[p + 3] = 255;
+        } else if (isMoltenLiquid(m)) {
+          // Brillo líquido incandescente con ondulación lenta
+          const surf = y > 0 && (this.mat[i - W] === EMPTY || this.mat[i - W] === LAVA) ? 16 : 0;
+          const glow =
+            Math.sin(t * 0.045 + x * 0.22 - y * 0.2) * 14 +
+            Math.cos(t * 0.03 - x * 0.17 + y * 0.15) * 9;
+          data[p] = clampByte(this.colR[i] + surf + glow);
+          data[p + 1] = clampByte(this.colG[i] + surf * 0.8 + glow * 0.78);
+          data[p + 2] = clampByte(this.colB[i] + surf * 0.4 + glow * 0.35);
           data[p + 3] = 255;
         } else if (m === SNOW) {
           let rr = this.colR[i];

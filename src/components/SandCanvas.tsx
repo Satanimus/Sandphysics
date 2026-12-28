@@ -4,11 +4,20 @@ import {
   ACID,
   COAL,
   COMPOST,
+  COPPER,
   GAS,
+  GOLD,
+  IRON,
   LAVA,
   LEAVES,
   MIX,
+  MOLTEN_COPPER,
+  MOLTEN_GOLD,
+  MOLTEN_IRON,
+  MOLTEN_QUARTZ,
   OIL,
+  QUARTZ,
+  ROCK,
   SAND,
   SandEngine,
   SNOW,
@@ -188,7 +197,16 @@ function toolToPaintMaterial(tool: ToolMode | null): PaintableMat | null {
   if (tool === 'mix') return MIX;
   if (tool === 'leaves') return LEAVES;
   if (tool === 'coal') return COAL;
+  if (tool === 'rock') return ROCK;
+  if (tool === 'gold') return GOLD;
+  if (tool === 'quartz') return QUARTZ;
+  if (tool === 'iron') return IRON;
+  if (tool === 'copper') return COPPER;
   if (tool === 'compost') return COMPOST;
+  if (tool === 'molten_gold') return MOLTEN_GOLD;
+  if (tool === 'molten_quartz') return MOLTEN_QUARTZ;
+  if (tool === 'molten_iron') return MOLTEN_IRON;
+  if (tool === 'molten_copper') return MOLTEN_COPPER;
   if (tool === 'acid') return ACID;
   if (tool === 'gas') return GAS;
   return null;
@@ -203,7 +221,16 @@ function filterElementToMat(el: FilterElement): PaintableMat {
   if (el === 'mix') return MIX;
   if (el === 'leaves') return LEAVES;
   if (el === 'coal') return COAL;
+  if (el === 'rock') return ROCK;
+  if (el === 'gold') return GOLD;
+  if (el === 'quartz') return QUARTZ;
+  if (el === 'iron') return IRON;
+  if (el === 'copper') return COPPER;
   if (el === 'compost') return COMPOST;
+  if (el === 'molten_gold') return MOLTEN_GOLD;
+  if (el === 'molten_quartz') return MOLTEN_QUARTZ;
+  if (el === 'molten_iron') return MOLTEN_IRON;
+  if (el === 'molten_copper') return MOLTEN_COPPER;
   if (el === 'acid') return ACID;
   if (el === 'gas') return GAS;
   return SAND;
@@ -219,7 +246,16 @@ const FILTER_PREVIEW_COLOR: Record<FilterElement, string> = {
   mix: 'rgba(232, 114, 240, 0.28)',
   leaves: 'rgba(92, 170, 70, 0.28)',
   coal: 'rgba(92, 92, 96, 0.35)',
+  rock: 'rgba(124, 102, 86, 0.35)',
+  gold: 'rgba(240, 196, 56, 0.32)',
+  quartz: 'rgba(232, 224, 244, 0.32)',
+  iron: 'rgba(152, 162, 176, 0.34)',
+  copper: 'rgba(212, 128, 72, 0.32)',
   compost: 'rgba(34, 78, 30, 0.35)',
+  molten_gold: 'rgba(255, 214, 64, 0.34)',
+  molten_quartz: 'rgba(244, 184, 204, 0.34)',
+  molten_iron: 'rgba(168, 72, 38, 0.36)',
+  molten_copper: 'rgba(255, 194, 128, 0.34)',
   acid: 'rgba(176, 222, 44, 0.3)',
   gas: 'rgba(206, 214, 96, 0.22)',
 };
@@ -243,7 +279,16 @@ const MAT_PREVIEW_RGB: Record<PaintableMat, readonly [number, number, number]> =
   [MIX]: [232, 114, 240],
   [LEAVES]: [92, 170, 70],
   [COAL]: [92, 92, 96],
+  [ROCK]: [128, 110, 94],
+  [GOLD]: [240, 196, 56],
+  [QUARTZ]: [232, 224, 244],
+  [IRON]: [152, 162, 176],
+  [COPPER]: [212, 128, 72],
   [COMPOST]: [43, 94, 36],
+  [MOLTEN_GOLD]: [255, 214, 64],
+  [MOLTEN_QUARTZ]: [244, 184, 204],
+  [MOLTEN_IRON]: [168, 72, 38],
+  [MOLTEN_COPPER]: [255, 194, 128],
   [ACID]: [176, 222, 44],
   [GAS]: [206, 214, 96],
 };
@@ -595,6 +640,9 @@ export function SandCanvas({
         );
         propsRef.current.onStats(engine.getStats());
       }
+      if (tool !== 'drill') {
+        engine?.releaseSlimeHold();
+      }
       if (tool !== 'block' && tool !== 'conveyor' && tool !== 'hopper' && tool !== 'emitter' && tool !== 'sink' && tool !== 'portal') {
         p.tileAnchor = null;
       }
@@ -855,6 +903,9 @@ export function SandCanvas({
           0,
           propsRef.current.handSize
         );
+      }
+      if (propsRef.current.slimeActive) {
+        engine.releaseSlimeHold();
       }
       if (p.pointerId !== null) {
         try {
@@ -1464,9 +1515,6 @@ export function SandCanvas({
         p.gridX = clampedX;
         p.gridY = clampedY;
         p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
-        if (propsRef.current.slimeActive && p.inside) {
-          engine.setSlimeTarget(clampedX, clampedY);
-        }
         if (viewRef.current.zoom > 1.01) {
           panDragRef.current = { pointerId, anchorGx: gx, anchorGy: gy };
           syncCursor();
@@ -1493,12 +1541,8 @@ export function SandCanvas({
       const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
       const now = performance.now();
 
-      if (propsRef.current.slimeActive) {
-        if (propsRef.current.tool === 'drill') {
-          engine.setSlimeMineTarget(clampedX, clampedY);
-        } else {
-          engine.setSlimeTarget(clampedX, clampedY);
-        }
+      if (propsRef.current.slimeActive && (propsRef.current.tool === 'hand' || propsRef.current.tool === 'drill')) {
+        engine.startSlimeHold(clampedX, clampedY, propsRef.current.tool === 'drill');
       }
 
       const p = pointerRef.current;
@@ -1624,12 +1668,8 @@ export function SandCanvas({
 
       if (!p.active) return;
 
-      if (propsRef.current.slimeActive) {
-        if (propsRef.current.tool === 'drill') {
-          engine.setSlimeMineTarget(clampedX, clampedY, false);
-        } else {
-          engine.setSlimeTarget(clampedX, clampedY);
-        }
+      if (propsRef.current.slimeActive && (propsRef.current.tool === 'hand' || propsRef.current.tool === 'drill')) {
+        engine.updateSlimeHold(clampedX, clampedY, propsRef.current.tool === 'drill');
       }
 
       if (p.buildSession) {
@@ -1676,10 +1716,6 @@ export function SandCanvas({
 
         if (fromRelease && steps.length <= 1) {
           // Toque breve sin arrastre: crea el objeto (o contorno si hay partículas) de inmediato
-          if (propsRef.current.slimeActive) {
-            const { gx, gy } = toGridCoords(pt.startClientX, pt.startClientY);
-            engine.setSlimeTarget(Math.max(0, Math.min(engine.width - 1, gx)), Math.max(0, Math.min(engine.height - 1, gy)));
-          }
           for (const s of steps) commitBuildStep(s);
           pruneEmptyUndoActions();
           propsRef.current.onStats(engine.getStats());
@@ -1708,9 +1744,6 @@ export function SandCanvas({
           p.tileAnchor = null;
           p.buildSession = pt.session;
           p.eraseAction = null;
-          if (propsRef.current.slimeActive) {
-            engine.setSlimeTarget(p.gridX, p.gridY);
-          }
           try {
             displayCanvas.setPointerCapture(pt.pointerId);
           } catch {
@@ -1963,6 +1996,10 @@ export function SandCanvas({
           p.vy * velScale,
           propsRef.current.handSize
         );
+      }
+
+      if (propsRef.current.slimeActive && (propsRef.current.tool === 'hand' || propsRef.current.tool === 'drill')) {
+        engine.releaseSlimeHold();
       }
 
       if (p.pointerId !== null) {
@@ -2285,6 +2322,37 @@ export function SandCanvas({
         const sx = cw / viewW;
         const sy = ch / viewH;
         const sp = engine.getSlimePos();
+        const web = engine.getSlimeWebState();
+        if (web) {
+          const x0 = (web.x0 - v.panX) * sx;
+          const y0 = (web.y0 - v.panY) * sy;
+          const x1 = (web.x1 - v.panX) * sx;
+          const y1 = (web.y1 - v.panY) * sy;
+          const scaleMin = Math.min(sx, sy);
+
+          displayCtx.save();
+          displayCtx.lineCap = 'round';
+          // Halo celeste traslúcido estilo telaraña (recta y tensa)
+          displayCtx.strokeStyle = 'rgba(135, 218, 255, 0.36)';
+          displayCtx.lineWidth = Math.max(2, scaleMin * 0.58);
+          displayCtx.beginPath();
+          displayCtx.moveTo(x0, y0);
+          displayCtx.lineTo(x1, y1);
+          displayCtx.stroke();
+          // Hebra central fina más luminosa
+          displayCtx.strokeStyle = 'rgba(218, 245, 255, 0.68)';
+          displayCtx.lineWidth = Math.max(0.9, scaleMin * 0.2);
+          displayCtx.beginPath();
+          displayCtx.moveTo(x0, y0);
+          displayCtx.lineTo(x1, y1);
+          displayCtx.stroke();
+          // Anclaje sutil en el dedo
+          displayCtx.fillStyle = 'rgba(186, 236, 255, 0.58)';
+          displayCtx.beginPath();
+          displayCtx.arc(x1, y1, Math.max(2, scaleMin * 0.55), 0, Math.PI * 2);
+          displayCtx.fill();
+          displayCtx.restore();
+        }
         if (sp.targetX !== null && sp.targetY !== null) {
           const tx = (sp.targetX - v.panX) * sx;
           const ty = (sp.targetY - v.panY) * sy;
@@ -2542,7 +2610,22 @@ export function SandCanvas({
           displayCtx.strokeStyle = 'rgba(148, 88, 210, 0.9)';
           displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
-        } else if (activeTool === 'leaves' || activeTool === 'coal' || activeTool === 'compost' || activeTool === 'acid' || activeTool === 'gas') {
+        } else if (
+          activeTool === 'leaves' ||
+          activeTool === 'coal' ||
+          activeTool === 'rock' ||
+          activeTool === 'gold' ||
+          activeTool === 'quartz' ||
+          activeTool === 'iron' ||
+          activeTool === 'copper' ||
+          activeTool === 'compost' ||
+          activeTool === 'molten_gold' ||
+          activeTool === 'molten_quartz' ||
+          activeTool === 'molten_iron' ||
+          activeTool === 'molten_copper' ||
+          activeTool === 'acid' ||
+          activeTool === 'gas'
+        ) {
           displayCtx.fillStyle = FILTER_PREVIEW_COLOR[activeTool];
           displayCtx.fillRect(rx, ry, rw, rh);
           displayCtx.strokeStyle =
@@ -2550,9 +2633,27 @@ export function SandCanvas({
               ? 'rgba(130, 205, 100, 0.9)'
               : activeTool === 'coal'
                 ? 'rgba(165, 165, 170, 0.9)'
-                : activeTool === 'compost'
-                  ? 'rgba(72, 138, 62, 0.9)'
-                  : 'rgba(200, 230, 80, 0.9)';
+                : activeTool === 'rock'
+                  ? 'rgba(196, 134, 78, 0.9)'
+                  : activeTool === 'gold'
+                    ? 'rgba(255, 220, 88, 0.92)'
+                    : activeTool === 'quartz'
+                      ? 'rgba(242, 236, 252, 0.92)'
+                      : activeTool === 'iron'
+                        ? 'rgba(186, 198, 212, 0.92)'
+                        : activeTool === 'copper'
+                          ? 'rgba(232, 148, 86, 0.92)'
+                          : activeTool === 'molten_gold'
+                            ? 'rgba(255, 232, 92, 0.95)'
+                            : activeTool === 'molten_quartz'
+                              ? 'rgba(250, 198, 218, 0.95)'
+                              : activeTool === 'molten_iron'
+                                ? 'rgba(210, 102, 56, 0.95)'
+                                : activeTool === 'molten_copper'
+                                  ? 'rgba(255, 218, 158, 0.95)'
+                                  : activeTool === 'compost'
+                                    ? 'rgba(72, 138, 62, 0.9)'
+                                    : 'rgba(200, 230, 80, 0.9)';
           displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
         } else if (activeTool === 'mix') {
@@ -2585,11 +2686,13 @@ export function SandCanvas({
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.3);
           displayCtx.strokeRect(rx, ry, rw, rh);
           const u = Math.max(16, strokeScale * 5.2);
-          const jitter = p.active ? Math.sin(now / 18) * u * 0.04 : 0;
+          const len = u * 0.86;
+          const jitter = p.active ? Math.sin(now / 18) * u * 0.045 : 0;
           const phase = p.active ? ((now / 70) % 1) : 0;
           displayCtx.save();
-          displayCtx.translate(rx + rw * 0.55 + jitter, ry + rh * 0.45 - jitter);
-          displayCtx.rotate((Math.PI * 3) / 4); // Punta orientada hacia abajo-izquierda sobre el bloque
+          displayCtx.translate(rx + rw * 0.5, ry + rh * 0.5);
+          displayCtx.rotate((Math.PI * 3) / 4); // Punta orientada hacia abajo-izquierda al centro del bloque
+          displayCtx.translate(-len + jitter, 0);
           // Collarín metálico en la base
           displayCtx.fillStyle = '#5f6773';
           displayCtx.strokeStyle = '#181a1f';
@@ -2599,7 +2702,6 @@ export function SandCanvas({
           displayCtx.fill();
           displayCtx.stroke();
           // Cuerpo cónico gris del taladro
-          const len = u * 0.86;
           const halfBase = u * 0.31;
           displayCtx.save();
           displayCtx.beginPath();

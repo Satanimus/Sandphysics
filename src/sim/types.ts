@@ -17,7 +17,16 @@ export type ToolMode =
   | 'mix'
   | 'leaves'
   | 'coal'
+  | 'rock'
+  | 'gold'
+  | 'quartz'
+  | 'iron'
+  | 'copper'
   | 'compost'
+  | 'molten_gold'
+  | 'molten_quartz'
+  | 'molten_iron'
+  | 'molten_copper'
   | 'acid'
   | 'gas'
   | 'hand'
@@ -42,7 +51,28 @@ export interface RigidObject {
   sleepTimer: number;
 }
 
-export type FilterElement = 'sand' | 'water' | 'snow' | 'lava' | 'steam' | 'oil' | 'mix' | 'leaves' | 'coal' | 'compost' | 'acid' | 'gas';
+export type FilterElement =
+  | 'sand'
+  | 'water'
+  | 'snow'
+  | 'lava'
+  | 'steam'
+  | 'oil'
+  | 'mix'
+  | 'leaves'
+  | 'coal'
+  | 'rock'
+  | 'gold'
+  | 'quartz'
+  | 'iron'
+  | 'copper'
+  | 'compost'
+  | 'molten_gold'
+  | 'molten_quartz'
+  | 'molten_iron'
+  | 'molten_copper'
+  | 'acid'
+  | 'gas';
 
 /** Qué mueve la tolva: sólidos, líquidos (bomba) o gases */
 export type HopperMode = 'solid' | 'liquid' | 'gas';
@@ -61,7 +91,16 @@ export interface SimStats {
   mixCount: number;
   leavesCount: number;
   coalCount: number;
+  rockCount: number;
+  goldCount: number;
+  quartzCount: number;
+  ironCount: number;
+  copperCount: number;
   compostCount: number;
+  moltenGoldCount: number;
+  moltenQuartzCount: number;
+  moltenIronCount: number;
+  moltenCopperCount: number;
   acidCount: number;
   gasCount: number;
   blockCount: number;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowDown,
   BrickWall,
@@ -28,7 +28,30 @@ import {
 } from 'lucide-react';
 import { SandCanvas, type SandCanvasIO } from './components/SandCanvas';
 import { decodeLevel } from './sim/levelCodec';
-import { TERRAIN_LIFE, SAND, SNOW, MIX, LEAVES, COAL, COMPOST, WATER, OIL, LAVA, ACID, STEAM, GAS } from './sim/sandEngine';
+import {
+  TERRAIN_LIFE,
+  SAND,
+  SNOW,
+  MIX,
+  LEAVES,
+  COAL,
+  ROCK,
+  GOLD,
+  QUARTZ,
+  IRON,
+  COPPER,
+  COMPOST,
+  MOLTEN_GOLD,
+  MOLTEN_QUARTZ,
+  MOLTEN_IRON,
+  MOLTEN_COPPER,
+  WATER,
+  OIL,
+  LAVA,
+  ACID,
+  STEAM,
+  GAS,
+} from './sim/sandEngine';
 import {
   DEFAULT_BRUSH_SIZE,
   DEFAULT_EXACT_BRUSH_SIZE,
@@ -86,7 +109,16 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'mix', label: 'Mix', keyHint: 'M', description: 'Sólido brillante multicolor; flota en agua y estalla con lava' },
   { id: 'leaves', label: 'Hojas', keyHint: 'H', description: 'Flotan en agua, la consumen y forman compost; arden lento' },
   { id: 'coal', label: 'Carbón', keyHint: 'C', description: 'Granos negros y grises que caen como la arena' },
+  { id: 'rock', label: 'Roca', keyHint: 'K', description: 'Granos gris y café oscuro con pintas de cobre; inmune a fuego y lava' },
+  { id: 'gold', label: 'Oro', keyHint: 'U', description: 'Metal dorado (dureza 9); flota en lava y se funde en Oro Liq' },
+  { id: 'quartz', label: 'Cuarzo', keyHint: 'D', description: 'Cristal claro (dureza 4); flota en lava y se funde en Cuarzo Liq' },
+  { id: 'iron', label: 'Hierro', keyHint: 'F', description: 'Metal gris (dureza 9); flota en lava y se funde en Hierro Liq' },
+  { id: 'copper', label: 'Cobre', keyHint: 'B', description: 'Metal cobrizo (dureza 6); flota en lava y se funde en Cobre Liq' },
   { id: 'compost', label: 'Compost', keyHint: '5', description: 'Granos verde oscuro que caen pesados como el carbón' },
+  { id: 'molten_gold', label: 'Oro Liq', keyHint: 'Y', description: 'Oro fundido (dureza 9); se hunde en lava' },
+  { id: 'molten_quartz', label: 'Cuarzo Liq', keyHint: 'E', description: 'Cuarzo fundido (dureza 4); se hunde en lava' },
+  { id: 'molten_iron', label: 'Hierro Liq', keyHint: 'V', description: 'Hierro fundido (dureza 9); se hunde en lava' },
+  { id: 'molten_copper', label: 'Cobre Liq', keyHint: 'W', description: 'Cobre fundido (dureza 6); se hunde en lava' },
   { id: 'acid', label: 'Ácido', keyHint: 'I', description: 'Disuelve partículas y se convierte en gas' },
   { id: 'gas', label: 'Gas', keyHint: 'G', description: 'Sube, se acumula y estalla con fuego o lava' },
   { id: 'hand', label: 'Mano', keyHint: '0', description: 'Recoge y mueve elementos sueltos y objetos' },
@@ -96,8 +128,8 @@ const TOOL_OPTIONS: ToolOption[] = [
 ];
 
 const BLOCK_TOOL_IDS: ToolMode[] = ['block', 'terrain', 'laser', 'hopper', 'conveyor', 'emitter', 'sink', 'portal'];
-const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'compost'];
-const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'acid'];
+const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'rock', 'gold', 'quartz', 'iron', 'copper', 'compost'];
+const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'molten_gold', 'molten_quartz', 'molten_iron', 'molten_copper', 'acid'];
 const GAS_ELEMENT_IDS: ToolMode[] = ['steam', 'gas'];
 const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'object'];
 
@@ -107,19 +139,61 @@ const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'mix', label: 'Mix', color: '#e872f0' },
   { id: 'leaves', label: 'Hojas', color: '#5caa46' },
   { id: 'coal', label: 'Carbón', color: '#5c5c60' },
+  { id: 'rock', label: 'Roca', color: '#8a6f59' },
+  { id: 'gold', label: 'Oro', color: '#f0c438' },
+  { id: 'quartz', label: 'Cuarzo', color: '#e8e0f4' },
+  { id: 'iron', label: 'Hierro', color: '#98a2b0' },
+  { id: 'copper', label: 'Cobre', color: '#d48048' },
   { id: 'compost', label: 'Compost', color: '#2b5e24' },
   { id: 'water', label: 'Agua', color: '#4098e0' },
   { id: 'oil', label: 'Oil', color: '#7a42b3' },
   { id: 'lava', label: 'Lava', color: '#f06622' },
+  { id: 'molten_gold', label: 'Oro Liq', color: '#ffd640' },
+  { id: 'molten_quartz', label: 'Cuarzo Liq', color: '#f4b8cc' },
+  { id: 'molten_iron', label: 'Hierro Liq', color: '#a84826' },
+  { id: 'molten_copper', label: 'Cobre Liq', color: '#ffc280' },
   { id: 'acid', label: 'Ácido', color: '#b0de2c' },
   { id: 'steam', label: 'Vapor', color: '#c6d2dc' },
   { id: 'gas', label: 'Gas', color: '#ced660' },
 ];
 
 const filterElementLife: Record<FilterElement, keyof typeof TERRAIN_LIFE> = {
-  sand: SAND, snow: SNOW, mix: MIX, leaves: LEAVES, coal: COAL, compost: COMPOST,
-  water: WATER, oil: OIL, lava: LAVA, acid: ACID, steam: STEAM, gas: GAS,
+  sand: SAND,
+  snow: SNOW,
+  mix: MIX,
+  leaves: LEAVES,
+  coal: COAL,
+  rock: ROCK,
+  gold: GOLD,
+  quartz: QUARTZ,
+  iron: IRON,
+  copper: COPPER,
+  compost: COMPOST,
+  water: WATER,
+  oil: OIL,
+  lava: LAVA,
+  molten_gold: MOLTEN_GOLD,
+  molten_quartz: MOLTEN_QUARTZ,
+  molten_iron: MOLTEN_IRON,
+  molten_copper: MOLTEN_COPPER,
+  acid: ACID,
+  steam: STEAM,
+  gas: GAS,
 };
+
+type FilterCategory = 'solid' | 'liquid' | 'gas';
+
+const FILTER_TABS: { id: FilterCategory; label: string }[] = [
+  { id: 'solid', label: 'Solid' },
+  { id: 'liquid', label: 'Liq' },
+  { id: 'gas', label: 'Gas' },
+];
+
+function getFilterCategory(el: FilterElement): FilterCategory {
+  if (LIQUID_ELEMENT_IDS.includes(el)) return 'liquid';
+  if (GAS_ELEMENT_IDS.includes(el)) return 'gas';
+  return 'solid';
+}
 
 function getFilterColor(el: FilterElement): string {
   return FILTER_OPTIONS.find((o) => o.id === el)?.color ?? '#e5b869';
@@ -352,6 +426,86 @@ function ToolIcon({
   }
   if (tool === 'leaves') return <Leaf className={className} aria-hidden="true" />;
   if (tool === 'coal') return <Gem className={className} aria-hidden="true" />;
+  if (tool === 'rock') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="4" y="3" width="6" height="3" fill="#7d7a76" />
+        <rect x="3" y="5" width="9" height="4" fill="#635e59" />
+        <rect x="2" y="8" width="12" height="5" fill="#4f3d30" />
+        <rect x="4" y="7" width="5" height="3" fill="#746f6a" />
+        <rect x="9" y="6" width="3" height="3" fill="#5b4636" />
+        <rect x="6" y="4" width="2" height="1" fill="#9a9590" />
+        <rect x="5" y="9" width="2" height="2" fill="#c27a3e" />
+        <rect x="10" y="7" width="1" height="2" fill="#d48948" />
+        <rect x="11" y="11" width="1" height="1" fill="#b87333" />
+      </svg>
+    );
+  }
+  if (tool === 'gold') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="3" y="4" width="10" height="8" fill="#c99318" />
+        <rect x="4" y="5" width="8" height="6" fill="#e6b92c" />
+        <rect x="4" y="5" width="7" height="3" fill="#f7d84e" />
+        <rect x="5" y="5" width="3" height="2" fill="#fff09a" />
+        <rect x="2" y="10" width="12" height="3" fill="#a87610" />
+      </svg>
+    );
+  }
+  if (tool === 'quartz') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="6" y="2" width="4" height="3" fill="#ffffff" />
+        <rect x="5" y="4" width="6" height="5" fill="#e8e0f4" />
+        <rect x="3" y="7" width="4" height="6" fill="#cfc8de" />
+        <rect x="9" y="6" width="4" height="7" fill="#dcd6ec" />
+        <rect x="5" y="9" width="6" height="5" fill="#e8dce6" />
+        <rect x="7" y="4" width="2" height="4" fill="#ffffff" />
+      </svg>
+    );
+  }
+  if (tool === 'iron') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="3" y="4" width="10" height="8" fill="#626b7a" />
+        <rect x="4" y="5" width="8" height="6" fill="#8994a6" />
+        <rect x="4" y="5" width="6" height="3" fill="#b5beca" />
+        <rect x="5" y="5" width="3" height="1" fill="#e2e8f0" />
+        <rect x="2" y="10" width="12" height="3" fill="#4f5766" />
+      </svg>
+    );
+  }
+  if (tool === 'copper') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="3" y="4" width="10" height="8" fill="#9c4e24" />
+        <rect x="4" y="5" width="8" height="6" fill="#c96f38" />
+        <rect x="4" y="5" width="6" height="3" fill="#e89c62" />
+        <rect x="5" y="5" width="3" height="1" fill="#f7c89a" />
+        <rect x="2" y="10" width="12" height="3" fill="#7c3c1c" />
+      </svg>
+    );
+  }
+  if (tool === 'molten_gold' || tool === 'molten_quartz' || tool === 'molten_iron' || tool === 'molten_copper') {
+    const [top, mid, bot, hi] =
+      tool === 'molten_gold'
+        ? ['#ffec7a', '#ffc82e', '#d98a10', '#fff7be']
+        : tool === 'molten_quartz'
+          ? ['#ffe4ec', '#f0a6be', '#cf7896', '#fff5f8']
+          : tool === 'molten_iron'
+            ? ['#c86234', '#9e4422', '#6e2a16', '#e07e4a']
+            : ['#ffd69a', '#ffae66', '#e28842', '#ffebd0'];
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="7" y="2" width="2" height="3" fill={top} />
+        <rect x="5" y="5" width="6" height="3" fill={top} />
+        <rect x="3" y="8" width="10" height="4" fill={mid} />
+        <rect x="4" y="12" width="8" height="2" fill={bot} />
+        <rect x="5" y="8" width="2" height="2" fill={hi} />
+        <rect x="10" y="9" width="2" height="1" fill={hi} />
+      </svg>
+    );
+  }
   if (tool === 'compost') {
     return (
       <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
@@ -401,6 +555,15 @@ function getActiveToolStyle(id: ToolMode): string {
   if (id === 'mix') return 'bg-gradient-to-br from-[#ff62c8]/30 via-[#5ce8ff]/25 to-[#ffe066]/30 text-[#ffffff] border-[#f29eff]';
   if (id === 'leaves') return 'bg-[#4d9a3c] text-[#0f1c0b] border-[#77c263]';
   if (id === 'coal') return 'bg-[#45454a] text-[#f2f2f4] border-[#8a8a90]';
+  if (id === 'rock') return 'bg-[#4e4640] text-[#f4ebe1] border-[#b87333]';
+  if (id === 'gold') return 'bg-[#7d5c10] text-[#fff6cc] border-[#f7d84e]';
+  if (id === 'quartz') return 'bg-[#5c566b] text-[#ffffff] border-[#e8e0f4]';
+  if (id === 'iron') return 'bg-[#464e5c] text-[#f0f4f8] border-[#98a2b0]';
+  if (id === 'copper') return 'bg-[#6e381c] text-[#ffebd9] border-[#e89c62]';
+  if (id === 'molten_gold') return 'bg-[#d99a14] text-[#241502] border-[#ffec7a]';
+  if (id === 'molten_quartz') return 'bg-[#c97e98] text-[#240a14] border-[#ffd8e4]';
+  if (id === 'molten_iron') return 'bg-[#7a3118] text-[#ffeadc] border-[#c86234]';
+  if (id === 'molten_copper') return 'bg-[#f09e54] text-[#2b1404] border-[#ffd69a]';
   if (id === 'compost') return 'bg-[#1a3817] text-[#dff2db] border-[#4f9444]';
   if (id === 'emitter') return 'bg-[#2a2d32] text-[#f2ece1] border-[#f2f2f0]';
   if (id === 'sink') return 'bg-[#0c0c0e] text-[#f2ece1] border-[#f2f2f0]';
@@ -415,6 +578,82 @@ function getActiveToolStyle(id: ToolMode): string {
   return 'bg-[#e5a94c] text-[#17130d] border-[#e5a94c]';
 }
 
+function ViewportPopup({
+  anchorRef,
+  role,
+  ariaLabel,
+  className = '',
+  children,
+}: {
+  anchorRef: RefObject<HTMLDivElement | null>;
+  role: string;
+  ariaLabel: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number; ready: boolean }>({
+    left: 8,
+    top: 8,
+    maxHeight: 600,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const update = () => {
+      const anchor = anchorRef.current;
+      const popup = popupRef.current;
+      if (!anchor || !popup) return;
+      const margin = 8;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const aRect = anchor.getBoundingClientRect();
+      const pRect = popup.getBoundingClientRect();
+      const popupW = Math.min(pRect.width, vw - margin * 2);
+      const idealLeft = aRect.left + aRect.width * 0.5 - popupW * 0.5;
+      const left = Math.max(margin, Math.min(vw - popupW - margin, idealLeft));
+      const top = Math.max(margin, aRect.bottom + 6);
+      const maxHeight = Math.max(120, vh - top - margin);
+      setPos((prev) =>
+        prev.ready && prev.left === left && prev.top === top && prev.maxHeight === maxHeight
+          ? prev
+          : { left, top, maxHeight, ready: true }
+      );
+    };
+
+    update();
+    const popup = popupRef.current;
+    const ro = typeof ResizeObserver !== 'undefined' && popup ? new ResizeObserver(update) : null;
+    if (ro && popup) ro.observe(popup);
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [anchorRef]);
+
+  return (
+    <div
+      ref={popupRef}
+      role={role}
+      aria-label={ariaLabel}
+      style={{
+        position: 'fixed',
+        left: `${pos.left}px`,
+        top: `${pos.top}px`,
+        maxHeight: `${pos.maxHeight}px`,
+        maxWidth: 'calc(100vw - 16px)',
+        visibility: pos.ready ? 'visible' : 'hidden',
+      }}
+      className={`z-50 overflow-y-auto overflow-x-hidden ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
 export default function App() {
   const [gridWidth, setGridWidth] = useState(DEFAULT_GRID_WIDTH);
   const [gridHeight, setGridHeight] = useState(DEFAULT_GRID_HEIGHT);
@@ -426,13 +665,30 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoBar, setShowInfoBar] = useState(false);
   const [terrainLighting, setTerrainLighting] = useState(true);
-  const [slimeActive, setSlimeActive] = useState(false);
+  const [slimeActive, setSlimeActive] = useState(true);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
   const [showLabels, setShowLabels] = useState(false);
-  // En PC (ratón) la barra empieza en horizontal
-  const [horizontalToolbar, setHorizontalToolbar] = useState(
-    () => window.matchMedia('(hover: hover) and (pointer: fine)').matches
-  );
+  const MIN_TOOL_BTN_SIZE = 22;
+  const MAX_TOOL_BTN_SIZE = 72;
+  const DEFAULT_TOOL_BTN_SIZE = 36;
+  const [toolBtnSize, setToolBtnSize] = useState(DEFAULT_TOOL_BTN_SIZE);
+  const [toolBtnSizeInput, setToolBtnSizeInput] = useState(String(DEFAULT_TOOL_BTN_SIZE));
+  const handleToolBtnSizeChange = (raw: string) => {
+    setToolBtnSizeInput(raw);
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= MIN_TOOL_BTN_SIZE && parsed <= MAX_TOOL_BTN_SIZE) {
+      setToolBtnSize(parsed);
+    }
+  };
+  const handleToolBtnSizeBlur = () => {
+    const parsed = Number.parseInt(toolBtnSizeInput, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(MIN_TOOL_BTN_SIZE, Math.min(MAX_TOOL_BTN_SIZE, parsed))
+      : DEFAULT_TOOL_BTN_SIZE;
+    setToolBtnSize(clamped);
+    setToolBtnSizeInput(String(clamped));
+  };
+  const [horizontalToolbar, setHorizontalToolbar] = useState(false);
   const [toolbarMode, setToolbarMode] = useState<ToolbarMode>('all');
   const [toolbarRowIndex, setToolbarRowIndex] = useState(0);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
@@ -446,6 +702,9 @@ export default function App() {
   const [terrainElement, setTerrainElement] = useState<FilterElement>('sand');
   const [terrainMenuOpen, setTerrainMenuOpen] = useState(false);
   const terrainWrapRef = useRef<HTMLDivElement | null>(null);
+  const [filterMenuTab, setFilterMenuTab] = useState<FilterCategory>('solid');
+  const [emitterMenuTab, setEmitterMenuTab] = useState<FilterCategory>('solid');
+  const [terrainMenuTab, setTerrainMenuTab] = useState<FilterCategory>('solid');
   const [hopperMode, setHopperMode] = useState<HopperMode>('solid');
   const [hopperDirection, setHopperDirection] = useState<HopperDirection>('up');
   const [eraseTargets, setEraseTargets] = useState<EraseTarget[]>(['blocks', 'elements']);
@@ -506,7 +765,16 @@ export default function App() {
     mixCount: 0,
     leavesCount: 0,
     coalCount: 0,
+    rockCount: 0,
+    goldCount: 0,
+    quartzCount: 0,
+    ironCount: 0,
+    copperCount: 0,
     compostCount: 0,
+    moltenGoldCount: 0,
+    moltenQuartzCount: 0,
+    moltenIronCount: 0,
+    moltenCopperCount: 0,
     acidCount: 0,
     gasCount: 0,
     blockCount: 0,
@@ -1185,6 +1453,24 @@ export default function App() {
         handleSelectTool('leaves');
       } else if (e.key === 'c' || e.key === 'C') {
         handleSelectTool('coal');
+      } else if (e.key === 'k' || e.key === 'K') {
+        handleSelectTool('rock');
+      } else if (e.key === 'u' || e.key === 'U') {
+        handleSelectTool('gold');
+      } else if (e.key === 'd' || e.key === 'D') {
+        handleSelectTool('quartz');
+      } else if (e.key === 'f' || e.key === 'F') {
+        handleSelectTool('iron');
+      } else if (e.key === 'b' || e.key === 'B') {
+        handleSelectTool('copper');
+      } else if (e.key === 'y' || e.key === 'Y') {
+        handleSelectTool('molten_gold');
+      } else if (e.key === 'e' || e.key === 'E') {
+        handleSelectTool('molten_quartz');
+      } else if (e.key === 'v' || e.key === 'V') {
+        handleSelectTool('molten_iron');
+      } else if (e.key === 'w' || e.key === 'W') {
+        handleSelectTool('molten_copper');
       } else if (e.key === '0') {
         handleSelectTool('hand');
       } else if (e.key === '-') {
@@ -1203,9 +1489,10 @@ export default function App() {
   const liquidElementTools = LIQUID_ELEMENT_IDS.map(toolById);
   const gasElementTools = GAS_ELEMENT_IDS.map(toolById);
   const utilityTools = UTILITY_TOOL_IDS.map(toolById);
-  const compactBtnClass = showLabels
-    ? 'min-w-[40px] sm:min-w-[44px] h-[44px] sm:h-[46px] px-1 sm:px-1.5 flex-col gap-1'
-    : 'w-9 h-9 sm:w-10 sm:h-10';
+  const toolIconSize = Math.max(14, Math.min(48, Math.round(toolBtnSize * 0.68)));
+  const toolLabelSize = Math.max(8, Math.min(12, Math.round(toolBtnSize * 0.25)));
+  const toolPopupTriSize = Math.max(6, Math.min(10, Math.round(toolBtnSize * 0.2)));
+  const compactBtnClass = showLabels ? 'px-1 flex-col gap-0.5' : '';
   const renderBrushSizeSection = (
     activeSize: number,
     mode: 'default' | 'exact',
@@ -1378,6 +1665,17 @@ export default function App() {
           toolLastClickRef.current = { id: item.id, time: now };
           handleSelectTool(item.id);
         }}
+        style={
+          showLabels
+            ? {
+                minWidth: `${Math.max(toolBtnSize, 40)}px`,
+                height: `${toolBtnSize + toolLabelSize + 6}px`,
+              }
+            : {
+                width: `${toolBtnSize}px`,
+                height: `${toolBtnSize}px`,
+              }
+        }
         className={`relative select-none ${compactBtnClass} flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
           isActive
             ? isHopper && hopperMode === 'liquid'
@@ -1388,25 +1686,34 @@ export default function App() {
             : 'bg-[#1d1a17] border-[#2d2822] text-[#d5ccbe] hover:border-[#494036] hover:text-[#ffffff]'
         }`}
       >
-        <ToolIcon
-          tool={item.id}
-          filterElements={filterElements}
-          emitterElement={emitterElement}
-          terrainElement={terrainElement}
-          hopperMode={hopperMode}
-          hopperDirection={hopperDirection}
-          eraseTargets={eraseTargets}
-          className={`w-6 h-6 sm:w-7 sm:h-7 shrink-0 ${isActive ? '' : ELEMENT_ICON_COLOR[item.id] ?? ''}`}
-        />
+        <span
+          className="shrink-0 flex items-center justify-center"
+          style={{ width: `${toolIconSize}px`, height: `${toolIconSize}px` }}
+        >
+          <ToolIcon
+            tool={item.id}
+            filterElements={filterElements}
+            emitterElement={emitterElement}
+            terrainElement={terrainElement}
+            hopperMode={hopperMode}
+            hopperDirection={hopperDirection}
+            eraseTargets={eraseTargets}
+            className={`w-full h-full ${isActive ? '' : ELEMENT_ICON_COLOR[item.id] ?? ''}`}
+          />
+        </span>
         {showLabels && (
-          <span className="text-[10px] leading-none font-medium whitespace-nowrap">
+          <span
+            className="leading-none font-medium whitespace-nowrap"
+            style={{ fontSize: `${toolLabelSize}px` }}
+          >
             {item.label}
           </span>
         )}
         {hasPopup && (
           <svg
             viewBox="0 0 8 8"
-            className={`absolute bottom-[2px] right-[2px] w-2 h-2 pointer-events-none ${
+            style={{ width: `${toolPopupTriSize}px`, height: `${toolPopupTriSize}px` }}
+            className={`absolute bottom-[2px] right-[2px] pointer-events-none ${
               isActive ? 'opacity-90' : 'opacity-70'
             }`}
             aria-hidden="true"
@@ -1422,10 +1729,11 @@ export default function App() {
         <div key={item.id} ref={handWrapRef} className="relative">
           {button}
           {handMenuOpen && (
-            <div
+            <ViewportPopup
+              anchorRef={handWrapRef}
               role="dialog"
-              aria-label="Tamaño de mano"
-              className="absolute top-full left-0 mt-1.5 z-30 w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+              ariaLabel="Tamaño de mano"
+              className="w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
             >
               {renderBrushSizeSection(
                 handSize,
@@ -1437,7 +1745,7 @@ export default function App() {
                 'Mano',
                 DEFAULT_HAND_SIZE
               )}
-            </div>
+            </ViewportPopup>
           )}
         </div>
       );
@@ -1448,10 +1756,11 @@ export default function App() {
         <div key={item.id} ref={objectWrapRef} className="relative">
           {button}
           {objectMenuOpen && (
-            <div
+            <ViewportPopup
+              anchorRef={objectWrapRef}
               role="dialog"
-              aria-label="Tamaño de objeto"
-              className="absolute top-full left-0 mt-1.5 z-30 w-[184px] bg-[#151618] border border-[#4a4f57] p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2"
+              ariaLabel="Tamaño de objeto"
+              className="w-[184px] bg-[#151618] border border-[#4a4f57] p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2"
             >
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] font-semibold text-[#d5ccbe]">Objeto (px)</span>
@@ -1505,7 +1814,7 @@ export default function App() {
                   </div>
                 </label>
               </div>
-            </div>
+            </ViewportPopup>
           )}
         </div>
       );
@@ -1516,10 +1825,11 @@ export default function App() {
         <div key={item.id} ref={eraserWrapRef} className="relative">
           {button}
           {eraserMenuOpen && (
-            <div
+            <ViewportPopup
+              anchorRef={eraserWrapRef}
               role="dialog"
-              aria-label="Opciones de goma"
-              className="absolute top-full left-0 mt-1.5 z-30 w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1.5"
+              ariaLabel="Opciones de goma"
+              className="w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1.5"
             >
               <div className="flex flex-col gap-1" role="group" aria-label="Qué borra la goma">
                 {ERASE_OPTIONS.map((opt) => {
@@ -1558,7 +1868,7 @@ export default function App() {
                   'Goma'
                 )}
               </div>
-            </div>
+            </ViewportPopup>
           )}
         </div>
       );
@@ -1569,10 +1879,11 @@ export default function App() {
         <div key={item.id} ref={hopperWrapRef} className="relative">
           {button}
           {hopperMenuOpen && (
-            <div
+            <ViewportPopup
+              anchorRef={hopperWrapRef}
               role="radiogroup"
-              aria-label="Qué mueve la tolva"
-              className="absolute top-full left-0 sm:left-1/2 sm:-translate-x-1/2 mt-1.5 z-30 min-w-[144px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+              ariaLabel="Qué mueve la tolva"
+              className="min-w-[144px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
             >
               {HOPPER_MODE_OPTIONS.map((opt) => {
                 const checked = hopperMode === opt.id;
@@ -1594,68 +1905,157 @@ export default function App() {
                   </button>
                 );
               })}
-            </div>
+            </ViewportPopup>
           )}
         </div>
       );
     }
 
     if (isConveyor || isEmitter || isTerrain) {
+      const isOpen = isConveyor ? filterMenuOpen : isTerrain ? terrainMenuOpen : emitterMenuOpen;
+      const activeTab = isConveyor ? filterMenuTab : isTerrain ? terrainMenuTab : emitterMenuTab;
+      const setActiveTab = isConveyor ? setFilterMenuTab : isTerrain ? setTerrainMenuTab : setEmitterMenuTab;
+      const selectedIds: FilterElement[] = isConveyor
+        ? filterElements
+        : [isTerrain ? terrainElement : emitterElement];
+      const selectedOptions = selectedIds
+        .map((id) => FILTER_OPTIONS.find((o) => o.id === id))
+        .filter((o): o is (typeof FILTER_OPTIONS)[number] => Boolean(o));
+      const availableOptions = FILTER_OPTIONS.filter(
+        (opt) => getFilterCategory(opt.id) === activeTab && !selectedIds.includes(opt.id)
+      );
+
+      const wrapRef = isConveyor ? filterWrapRef : isTerrain ? terrainWrapRef : emitterWrapRef;
+
       return (
-        <div key={item.id} ref={isConveyor ? filterWrapRef : isTerrain ? terrainWrapRef : emitterWrapRef} className="relative">
+        <div key={item.id} ref={wrapRef} className="relative">
           {button}
-          {(isConveyor ? filterMenuOpen : isTerrain ? terrainMenuOpen : emitterMenuOpen) && (
-            <div
+          {isOpen && (
+            <ViewportPopup
+              anchorRef={wrapRef}
               role={isConveyor ? 'group' : 'radiogroup'}
-              aria-label={isConveyor ? 'Elementos a filtrar' : isTerrain ? 'Elemento del terreno' : 'Elemento a crear'}
-              className="absolute top-full left-0 sm:left-1/2 sm:-translate-x-1/2 mt-1.5 z-30 min-w-[144px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+              ariaLabel={isConveyor ? 'Elementos a filtrar' : isTerrain ? 'Elemento del terreno' : 'Elemento a crear'}
+              className="min-w-[176px] w-[196px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
             >
               {isConveyor && (
-                <div className="px-2 py-1 text-[11px] font-semibold text-[#9e9486] border-b border-[#2a2d33] mb-0.5 select-none">
+                <div className="px-1.5 py-0.5 text-[11px] font-semibold text-[#9e9486] select-none">
                   Filtrar:
                 </div>
               )}
-              {FILTER_OPTIONS.map((opt) => {
-                const checked = isConveyor
-                  ? filterElements.includes(opt.id)
-                  : (isTerrain ? terrainElement : emitterElement) === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role={isConveyor ? 'checkbox' : 'radio'}
-                    aria-checked={checked}
-                    onClick={() =>
-                      (isConveyor
-                        ? handleChooseFilterElement
-                        : isTerrain
-                          ? handleChooseTerrainElement
-                          : handleChooseEmitterElement)(opt.id)
-                    }
-                    className={`min-h-[36px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-                      checked
-                        ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
-                        : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className="w-3 h-3 shrink-0 border border-black/30"
-                        style={{ backgroundColor: opt.color }}
-                        aria-hidden="true"
-                      />
-                      <span>{opt.label}</span>
-                    </span>
-                    {isTerrain && (
-                      <span className="ml-auto text-[10px] text-[#8f877b]">
-                        {TERRAIN_LIFE[filterElementLife[opt.id]]} s
+
+              {/* Elementos seleccionados siempre visibles arriba de las pestañas */}
+              {selectedOptions.length > 0 && (
+                <div className="flex flex-col gap-1 pb-1.5 mb-0.5 border-b border-[#2a2d33] shrink-0">
+                  {selectedOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role={isConveyor ? 'checkbox' : 'radio'}
+                      aria-checked={true}
+                      title={isConveyor ? `Quitar ${opt.label}` : opt.label}
+                      onClick={() => {
+                        if (isConveyor) {
+                          handleChooseFilterElement(opt.id);
+                        } else if (isTerrain) {
+                          setTerrainMenuOpen(false);
+                        } else {
+                          setEmitterMenuOpen(false);
+                        }
+                      }}
+                      className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                        isConveyor
+                          ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1] hover:border-[#e57a7a] hover:bg-[#322626]'
+                          : 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-3 h-3 shrink-0 border border-black/30"
+                          style={{ backgroundColor: opt.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{opt.label}</span>
                       </span>
-                    )}
-                    {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
-                  </button>
-                );
-              })}
-            </div>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {isTerrain && (
+                          <span className="text-[10px] text-[#a89e8f]">
+                            {TERRAIN_LIFE[filterElementLife[opt.id]]} s
+                          </span>
+                        )}
+                        {isConveyor ? (
+                          <X className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} aria-hidden="true" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} aria-hidden="true" />
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Pestañas Solid / Liq / Gas */}
+              <div className="grid grid-cols-3 gap-1 shrink-0" role="tablist" aria-label="Categoría de elemento">
+                {FILTER_TABS.map((tab) => {
+                  const tabActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tabActive}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`h-7 px-1.5 text-[11px] font-semibold border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                        tabActive
+                          ? 'bg-[#2e3238] border-[#e5a94c] text-[#f2ece1]'
+                          : 'bg-[#1a1c1f] border-[#2e3238] text-[#9e9486] hover:border-[#525861] hover:text-[#d8d0c4]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Opciones restantes de la pestaña activa */}
+              <div className="flex flex-col gap-1 pt-0.5 shrink-0">
+                {availableOptions.length === 0 ? (
+                  <div className="px-2 py-2 text-[11px] text-center text-[#7d766b] select-none">
+                    Todos seleccionados
+                  </div>
+                ) : (
+                  availableOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role={isConveyor ? 'checkbox' : 'radio'}
+                      aria-checked={false}
+                      onClick={() =>
+                        (isConveyor
+                          ? handleChooseFilterElement
+                          : isTerrain
+                            ? handleChooseTerrainElement
+                            : handleChooseEmitterElement)(opt.id)
+                      }
+                      className="min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-3 h-3 shrink-0 border border-black/30"
+                          style={{ backgroundColor: opt.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{opt.label}</span>
+                      </span>
+                      {isTerrain && (
+                        <span className="ml-auto text-[10px] text-[#8f877b] shrink-0">
+                          {TERRAIN_LIFE[filterElementLife[opt.id]]} s
+                        </span>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </ViewportPopup>
           )}
         </div>
       );
@@ -1673,7 +2073,16 @@ export default function App() {
     stats.mixCount === 0 &&
     stats.leavesCount === 0 &&
     stats.coalCount === 0 &&
+    stats.rockCount === 0 &&
+    stats.goldCount === 0 &&
+    stats.quartzCount === 0 &&
+    stats.ironCount === 0 &&
+    stats.copperCount === 0 &&
     stats.compostCount === 0 &&
+    stats.moltenGoldCount === 0 &&
+    stats.moltenQuartzCount === 0 &&
+    stats.moltenIronCount === 0 &&
+    stats.moltenCopperCount === 0 &&
     stats.acidCount === 0 &&
     stats.gasCount === 0 &&
     stats.blockCount === 0 &&
@@ -1686,27 +2095,27 @@ export default function App() {
     stats.portalCount === 0;
 
   const row1Blocks = (
-    <div key="row-blocks" className="flex items-center justify-start gap-1" role="group" aria-label="Fila 1: Bloques">
+    <div key="row-blocks" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 1: Bloques">
       {blockTools.map(renderToolButton)}
     </div>
   );
 
   const row2Tools = (
-    <div key="row-tools" className="flex items-center justify-start gap-1" role="group" aria-label="Fila 2: Herramientas">
+    <div key="row-tools" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 2: Herramientas">
       {utilityTools.map(renderToolButton)}
     </div>
   );
 
   const row3Solids = (
-    <div key="row-solids" className="flex items-center justify-start gap-1" role="group" aria-label="Fila 3: Elementos sólidos">
+    <div key="row-solids" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 3: Elementos sólidos">
       {solidElementTools.map(renderToolButton)}
     </div>
   );
 
   const row4LiquidsAndGases = (
-    <div key="row-liquids-gases" className="flex items-center justify-start gap-1" role="group" aria-label="Fila 4: Elementos líquidos y gases">
+    <div key="row-liquids-gases" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 4: Elementos líquidos y gases">
       {liquidElementTools.map(renderToolButton)}
-      <span aria-hidden="true" className={`${showLabels ? 'h-7' : 'h-5'} w-px bg-[#38312a] mx-0.5 shrink-0`} />
+      <span aria-hidden="true" className={`${showLabels ? 'h-7' : 'h-5'} w-px bg-[#38312a] mx-[1px] shrink-0`} />
       {gasElementTools.map(renderToolButton)}
     </div>
   );
@@ -2074,7 +2483,16 @@ export default function App() {
                 ['Mix', stats.mixCount, '#e872f0'],
                 ['Hojas', stats.leavesCount, '#8fd67a'],
                 ['Carbón', stats.coalCount, '#a5a5aa'],
+                ['Roca', stats.rockCount, '#c08754'],
+                ['Oro', stats.goldCount, '#f0c438'],
+                ['Cuarzo', stats.quartzCount, '#e8e0f4'],
+                ['Hierro', stats.ironCount, '#98a2b0'],
+                ['Cobre', stats.copperCount, '#d97f45'],
                 ['Compost', stats.compostCount, '#6fae60'],
+                ['Oro Liq', stats.moltenGoldCount, '#ffd640'],
+                ['Cuarzo Liq', stats.moltenQuartzCount, '#f4b8cc'],
+                ['Hierro Liq', stats.moltenIronCount, '#c86234'],
+                ['Cobre Liq', stats.moltenCopperCount, '#ffc280'],
                 ['Ácido', stats.acidCount, '#c4ee3a'],
                 ['Gas', stats.gasCount, '#9fd62a'],
                 ['Bloques', stats.blockCount, '#c8c0b4'],
@@ -2185,6 +2603,33 @@ export default function App() {
                     />
                     <span>Horizontal</span>
                   </label>
+
+                  <div className="my-0.5 border-t border-[#2a2d33]" aria-hidden="true" />
+
+                  <div className="min-h-[34px] px-2 flex items-center justify-between gap-2 text-xs text-[#d5ccbe]">
+                    <label htmlFor="toolbar-btn-size" className="whitespace-nowrap select-none">
+                      Botones
+                    </label>
+                    <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors shrink-0">
+                      <input
+                        id="toolbar-btn-size"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_TOOL_BTN_SIZE}
+                        max={MAX_TOOL_BTN_SIZE}
+                        step={1}
+                        value={toolBtnSizeInput}
+                        onChange={(e) => handleToolBtnSizeChange(e.target.value)}
+                        onBlur={handleToolBtnSizeBlur}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur();
+                        }}
+                        aria-label="Tamaño de los botones de la barra de herramientas en píxeles"
+                        className="w-11 h-[26px] px-1 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
+                      />
+                      <span className="pr-1.5 text-[10px] font-mono text-[#7c7366] select-none">px</span>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -2198,7 +2643,7 @@ export default function App() {
         <div
           role="toolbar"
           aria-label="Barra de herramientas"
-          className="relative z-20 self-start shrink-0 flex items-stretch justify-start gap-1.5 bg-[#181614] border border-[#2f2a24] p-1.5 max-w-full"
+          className="relative z-20 self-start shrink-0 flex items-stretch justify-start gap-1 bg-[#181614] border border-[#2f2a24] p-1 max-w-full"
         >
           {toolbarMode !== 'all' && (
             <button
@@ -2225,11 +2670,11 @@ export default function App() {
           )}
 
           <div
-            className={
+            className={`flex-1 min-w-0 overflow-x-auto touch-pan-x [scrollbar-width:thin] [scrollbar-color:#443d35_transparent] ${
               horizontalToolbar
-                ? 'flex flex-row flex-wrap items-start gap-x-4 gap-y-1.5 min-w-0'
-                : 'flex flex-col items-start gap-1.5'
-            }
+                ? 'flex flex-row flex-wrap items-start gap-x-2 gap-y-[1px]'
+                : 'flex flex-col items-start gap-[1px]'
+            }`}
           >
             {visibleToolbarRows}
           </div>
@@ -2336,7 +2781,16 @@ export default function App() {
                 Hojas: stats.leavesCount,
                 'Hojas (ardiendo)': stats.leavesCount,
                 Carbón: stats.coalCount,
+                Roca: stats.rockCount,
+                Oro: stats.goldCount,
+                Cuarzo: stats.quartzCount,
+                Hierro: stats.ironCount,
+                Cobre: stats.copperCount,
                 Compost: stats.compostCount,
+                'Oro Liq': stats.moltenGoldCount,
+                'Cuarzo Liq': stats.moltenQuartzCount,
+                'Hierro Liq': stats.moltenIronCount,
+                'Cobre Liq': stats.moltenCopperCount,
                 Ácido: stats.acidCount,
                 Gas: stats.gasCount,
                 Bloque: stats.blockCount,
