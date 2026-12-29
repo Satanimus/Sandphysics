@@ -41,6 +41,7 @@ import {
   IRON,
   COPPER,
   COMPOST,
+  MUD,
   MOLTEN_GOLD,
   MOLTEN_QUARTZ,
   MOLTEN_IRON,
@@ -69,6 +70,9 @@ import {
   type FilterElement,
   type HopperMode,
   type HopperDirection,
+  FORGE_SHAPES,
+  type ForgeShape,
+  type ForgeMetal,
   type HoverInfo,
   type EraseTarget,
   type SimStats,
@@ -92,13 +96,14 @@ const TOOLBAR_MODE_OPTIONS: { id: ToolbarMode; label: string }[] = [
 ];
 
 const TOOL_OPTIONS: ToolOption[] = [
-  { id: 'block', label: 'Bloque', keyHint: '2', description: 'Barrera sólida fija de 5 × 5 px' },
+  { id: 'wall', label: 'Muro', keyHint: '2', description: 'Barrera sólida fija de 5 × 5 px' },
   { id: 'laser', label: 'Láser', keyHint: 'L', description: 'Clic: encender. Arrastrar: apuntar. Rompe terreno' },
   { id: 'terrain', label: 'Terreno', keyHint: 'T', description: 'Bloque de 5 × 5 px que se rompe con el taladro' },
+  { id: 'forge', label: 'Forja', keyHint: '', description: 'Convierte metal líquido en objetos; arrastra para orientar la salida' },
   { id: 'hopper', label: 'Tolva', keyHint: '4', description: 'Arrastra para trazar el recorrido; mueve sólidos, líquidos o gases' },
+  { id: 'sieve', label: 'Tamiz', keyHint: 'Z', description: 'Hace saltar lo que cae; arena + agua dan cuarzo, lodo y oro. Sobre él la roca con ácido rinde más' },
   { id: 'conveyor', label: 'Cinta', keyHint: '3', description: 'Cinta fija 5 × 5 px; arrastra para darle dirección y opcionalmente filtra elementos' },
-  { id: 'emitter', label: 'AB', keyHint: 'A', description: 'Agujero blanco: crea sin parar el elemento elegido' },
-  { id: 'sink', label: 'AN', keyHint: 'N', description: 'Agujero negro: elimina lo que entra' },
+  { id: 'emitter', label: 'Agujero', keyHint: 'A', description: 'Agujero negro (elimina lo que entra) o blanco (crea el elemento elegido)' },
   { id: 'portal', label: 'Portal', keyHint: 'P', description: 'Un toque crea la entrada azul y el siguiente la salida roja' },
   { id: 'sand', label: 'Arena', keyHint: '1', description: 'Granos que caen y se hunden en el agua' },
   { id: 'water', label: 'Agua', keyHint: '6', description: 'Líquido que fluye y se nivela' },
@@ -115,6 +120,7 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'iron', label: 'Hierro', keyHint: 'F', description: 'Metal gris (dureza 9); flota en lava y se funde en Hierro Liq' },
   { id: 'copper', label: 'Cobre', keyHint: 'B', description: 'Metal cobrizo (dureza 6); flota en lava y se funde en Cobre Liq' },
   { id: 'compost', label: 'Compost', keyHint: '5', description: 'Granos verde oscuro que caen pesados como el carbón' },
+  { id: 'mud', label: 'Lodo', keyHint: 'N', description: 'Líquido muy espeso color café; inmune a fuego y lava' },
   { id: 'molten_gold', label: 'Oro Liq', keyHint: 'Y', description: 'Oro fundido (dureza 9); se hunde en lava' },
   { id: 'molten_quartz', label: 'Cuarzo Liq', keyHint: 'E', description: 'Cuarzo fundido (dureza 4); se hunde en lava' },
   { id: 'molten_iron', label: 'Hierro Liq', keyHint: 'V', description: 'Hierro fundido (dureza 9); se hunde en lava' },
@@ -122,14 +128,14 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'acid', label: 'Ácido', keyHint: 'I', description: 'Disuelve partículas y se convierte en gas' },
   { id: 'gas', label: 'Gas', keyHint: 'G', description: 'Sube, se acumula y estalla con fuego o lava' },
   { id: 'hand', label: 'Mano', keyHint: '0', description: 'Recoge y mueve elementos sueltos y objetos' },
-  { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra bloques, elementos y objetos' },
+  { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra muros, elementos y objetos' },
   { id: 'drill', label: 'Taladro', keyHint: 'Q', description: 'Pulsa o mantén pulsado sobre un terreno para perforarlo' },
   { id: 'object', label: 'Objeto', keyHint: 'J', description: 'Clic: crea un bloque rígido físico (peso de arena)' },
 ];
 
-const BLOCK_TOOL_IDS: ToolMode[] = ['block', 'terrain', 'laser', 'hopper', 'conveyor', 'emitter', 'sink', 'portal'];
+const BUILD_TOOL_IDS: ToolMode[] = ['wall', 'terrain', 'laser', 'hopper', 'sieve', 'conveyor', 'emitter', 'portal', 'forge'];
 const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'rock', 'gold', 'quartz', 'iron', 'copper', 'compost'];
-const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'molten_gold', 'molten_quartz', 'molten_iron', 'molten_copper', 'acid'];
+const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'molten_gold', 'molten_quartz', 'molten_iron', 'molten_copper', 'acid', 'mud'];
 const GAS_ELEMENT_IDS: ToolMode[] = ['steam', 'gas'];
 const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'object'];
 
@@ -153,6 +159,7 @@ const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'molten_iron', label: 'Hierro Liq', color: '#a84826' },
   { id: 'molten_copper', label: 'Cobre Liq', color: '#ffc280' },
   { id: 'acid', label: 'Ácido', color: '#b0de2c' },
+  { id: 'mud', label: 'Lodo', color: '#8a5c36' },
   { id: 'steam', label: 'Vapor', color: '#c6d2dc' },
   { id: 'gas', label: 'Gas', color: '#ced660' },
 ];
@@ -177,6 +184,7 @@ const filterElementLife: Record<FilterElement, keyof typeof TERRAIN_LIFE> = {
   molten_iron: MOLTEN_IRON,
   molten_copper: MOLTEN_COPPER,
   acid: ACID,
+  mud: MUD,
   steam: STEAM,
   gas: GAS,
 };
@@ -206,7 +214,7 @@ const HOPPER_MODE_OPTIONS: { id: HopperMode; label: string }[] = [
 ];
 
 const ERASE_OPTIONS: { id: EraseTarget; label: string; color: string }[] = [
-  { id: 'blocks', label: 'Bloques', color: '#f59e0b' },
+  { id: 'walls', label: 'Muros', color: '#f59e0b' },
   { id: 'elements', label: 'Elementos', color: '#22d3ee' },
 ];
 
@@ -241,7 +249,7 @@ function ToolIcon({
 }: {
   tool: ToolMode;
   filterElements: FilterElement[];
-  emitterElement: FilterElement;
+  emitterElement: FilterElement | null;
   terrainElement: FilterElement;
   hopperMode: HopperMode;
   hopperDirection: HopperDirection;
@@ -310,8 +318,22 @@ function ToolIcon({
     if (filterElements.length === 0) {
       return (
         <svg viewBox="0 0 10 10" className={className} aria-hidden="true">
-          <rect x="0" y="0" width="10" height="10" fill="#9298a2" />
+          <rect x="0" y="0" width="2" height="2" fill="#969ca6" />
+          <rect x="2" y="0" width="2" height="2" fill="#969ca6" />
           <rect x="4" y="0" width="2" height="2" fill="#ef4444" />
+          <rect x="6" y="0" width="2" height="2" fill="#565a64" />
+          <rect x="8" y="0" width="2" height="2" fill="#969ca6" />
+          <rect x="8" y="2" width="2" height="2" fill="#969ca6" />
+          <rect x="8" y="4" width="2" height="2" fill="#565a64" />
+          <rect x="8" y="6" width="2" height="2" fill="#565a64" />
+          <rect x="8" y="8" width="2" height="2" fill="#969ca6" />
+          <rect x="6" y="8" width="2" height="2" fill="#969ca6" />
+          <rect x="4" y="8" width="2" height="2" fill="#565a64" />
+          <rect x="2" y="8" width="2" height="2" fill="#565a64" />
+          <rect x="0" y="8" width="2" height="2" fill="#969ca6" />
+          <rect x="0" y="6" width="2" height="2" fill="#969ca6" />
+          <rect x="0" y="4" width="2" height="2" fill="#565a64" />
+          <rect x="0" y="2" width="2" height="2" fill="#565a64" />
           <rect x="2" y="2" width="6" height="6" fill="#16161a" />
           <rect x="4" y="4" width="2" height="2" fill="#f2f2f0" />
         </svg>
@@ -322,16 +344,45 @@ function ToolIcon({
     return (
       <svg viewBox="0 0 10 10" className={className} aria-hidden="true">
         <rect x="0" y="0" width="10" height="10" fill="#141311" />
-        <rect x="0" y="0" width="10" height="2" fill="#9298a2" />
-        <rect x="0" y="8" width="10" height="2" fill="#7a808a" />
-        <rect x="0" y="2" width="2" height="6" fill="#9298a2" />
-        <rect x="8" y="2" width="2" height="6" fill="#7a808a" />
+        <rect x="0" y="0" width="2" height="2" fill="#969ca6" />
+        <rect x="2" y="0" width="2" height="2" fill="#969ca6" />
         <rect x="4" y="0" width="2" height="2" fill="#ef4444" />
+        <rect x="6" y="0" width="2" height="2" fill="#565a64" />
+        <rect x="8" y="0" width="2" height="2" fill="#969ca6" />
+        <rect x="8" y="2" width="2" height="2" fill="#969ca6" />
+        <rect x="8" y="4" width="2" height="2" fill="#565a64" />
+        <rect x="8" y="6" width="2" height="2" fill="#565a64" />
+        <rect x="8" y="8" width="2" height="2" fill="#969ca6" />
+        <rect x="6" y="8" width="2" height="2" fill="#969ca6" />
+        <rect x="4" y="8" width="2" height="2" fill="#565a64" />
+        <rect x="2" y="8" width="2" height="2" fill="#565a64" />
+        <rect x="0" y="8" width="2" height="2" fill="#969ca6" />
+        <rect x="0" y="6" width="2" height="2" fill="#969ca6" />
+        <rect x="0" y="4" width="2" height="2" fill="#565a64" />
+        <rect x="0" y="2" width="2" height="2" fill="#565a64" />
         <rect x="2" y="2" width="2" height="2" fill={sieveA} />
         <rect x="6" y="2" width="2" height="2" fill={sieveB} />
         <rect x="4" y="4" width="2" height="2" fill={sieveA} />
         <rect x="2" y="6" width="2" height="2" fill={sieveB} />
         <rect x="6" y="6" width="2" height="2" fill={sieveA} />
+      </svg>
+    );
+  }
+  if (tool === 'forge') {
+    return (
+      <svg viewBox="0 0 10 10" className={className} aria-hidden="true">
+        <rect x="0.5" y="0.5" width="9" height="9" fill="#706a70" stroke="#343238" />
+        <rect x="3" y="3.5" width="3" height="3" fill="#221e22" />
+        <path d="M7 3l2.5 2L7 7z" fill="#f5d76e" />
+        <rect x="0" y="1" width="1.8" height="1" fill="#0e0a0c" />
+        <rect x="0" y="2" width="1.8" height="1" fill="#f5d76e" />
+        <rect x="0" y="3" width="1.8" height="1" fill="#0e0a0c" />
+        <rect x="0" y="4" width="1.8" height="1" fill="#f5d76e" />
+        <rect x="0" y="5" width="1.8" height="1" fill="#0e0a0c" />
+        <rect x="0" y="6" width="1.8" height="1" fill="#f5d76e" />
+        <rect x="0" y="7" width="1.8" height="1" fill="#0e0a0c" />
+        <rect x="0" y="8" width="1.8" height="1" fill="#f5d76e" />
+        <rect x="2.4" y="1.5" width="1.2" height="1.2" fill="#3ce65a" />
       </svg>
     );
   }
@@ -355,26 +406,15 @@ function ToolIcon({
     );
   }
   if (tool === 'emitter') {
+    const core = emitterElement === null ? '#101010' : '#f2f2f0';
     return (
       <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className={className} aria-hidden="true">
         <rect x="0" y="0" width="4" height="2" fill="#f2f2f0" />
         <rect x="6" y="8" width="4" height="2" fill="#f2f2f0" />
         <rect x="8" y="0" width="2" height="4" fill="#101010" />
         <rect x="0" y="6" width="2" height="4" fill="#101010" />
-        <rect x="2" y="2" width="6" height="6" fill="#f2f2f0" />
-        <rect x="4" y="4" width="2" height="2" fill={getFilterColor(emitterElement)} />
-      </svg>
-    );
-  }
-  if (tool === 'sink') {
-    return (
-      <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="0" y="0" width="4" height="2" fill="#f2f2f0" />
-        <rect x="6" y="8" width="4" height="2" fill="#f2f2f0" />
-        <rect x="8" y="0" width="2" height="4" fill="#101010" />
-        <rect x="0" y="6" width="2" height="4" fill="#101010" />
-        <rect x="2" y="2" width="6" height="6" fill="#101010" />
-        <rect x="4" y="4" width="2" height="2" fill="#f2f2f0" />
+        <rect x="2" y="2" width="6" height="6" fill={core} />
+        <rect x="4" y="4" width="2" height="2" fill={emitterElement === null ? '#f2f2f0' : getFilterColor(emitterElement)} />
       </svg>
     );
   }
@@ -386,7 +426,7 @@ function ToolIcon({
       </svg>
     );
   }
-  if (tool === 'block') return <BrickWall className={className} aria-hidden="true" />;
+  if (tool === 'wall') return <BrickWall className={className} aria-hidden="true" />;
   if (tool === 'water') return <Droplets className={className} aria-hidden="true" />;
   if (tool === 'snow') return <Snowflake className={className} aria-hidden="true" />;
   if (tool === 'lava') return <Flame className={className} aria-hidden="true" />;
@@ -519,6 +559,25 @@ function ToolIcon({
       </svg>
     );
   }
+  if (tool === 'sieve') {
+    return (
+      <svg viewBox="0 0 5 5" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <path d="M0 0H1V4H4V0H5V5H0Z" fill="#f4c2b0" />
+        <path d="M1 1h1v1H1zM3 1h1v1H3zM2 0h1v1H2zM2 2h1v1H2zM1 3h1v1H1zM3 3h1v1H3z" fill="#eeeeec" />
+      </svg>
+    );
+  }
+  if (tool === 'mud') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="2" y="9" width="12" height="5" fill="#76503a" />
+        <rect x="4" y="7" width="5" height="2" fill="#76503a" />
+        <rect x="5" y="10" width="2" height="2" fill="#9a6c46" />
+        <rect x="10" y="11" width="2" height="2" fill="#553523" />
+        <rect x="11" y="5" width="2" height="2" fill="#8a5c36" />
+      </svg>
+    );
+  }
   if (tool === 'acid') return <FlaskConical className={className} aria-hidden="true" />;
   if (tool === 'gas') return <CloudShape className={className} color="#9fd62a" />;
   if (tool === 'hand') return <Hand className={className} aria-hidden="true" />;
@@ -566,11 +625,12 @@ function getActiveToolStyle(id: ToolMode): string {
   if (id === 'molten_copper') return 'bg-[#f09e54] text-[#2b1404] border-[#ffd69a]';
   if (id === 'compost') return 'bg-[#1a3817] text-[#dff2db] border-[#4f9444]';
   if (id === 'emitter') return 'bg-[#2a2d32] text-[#f2ece1] border-[#f2f2f0]';
-  if (id === 'sink') return 'bg-[#0c0c0e] text-[#f2ece1] border-[#f2f2f0]';
+  if (id === 'mud') return 'bg-[#4a2f1c] text-[#f6e6d6] border-[#a5754c]';
+  if (id === 'sieve') return 'bg-[#f4c2b0] text-[#2a1710] border-[#ffe0d4]';
   if (id === 'acid') return 'bg-[#b0de2c] text-[#1b2405] border-[#d4f573]';
   if (id === 'gas') return 'bg-[#20260f] text-[#eef7c4] border-[#9fd62a]';
   if (id === 'portal') return 'bg-[#141a2e] text-[#f2ece1] border-[#3b82f6]';
-  if (id === 'block') return 'bg-[#d9d2c7] text-[#171411] border-[#e6e0d6]';
+  if (id === 'wall') return 'bg-[#d9d2c7] text-[#171411] border-[#e6e0d6]';
   if (id === 'conveyor') return 'bg-[#2a2d32] text-[#f2ece1] border-[#9298a2]';
   if (id === 'hopper') return 'bg-[#7d8590] text-[#111316] border-[#a6aeb8]';
   if (id === 'eraser') return 'bg-[#26272b] text-[#f2ece1] border-[#9aa0aa]';
@@ -661,7 +721,7 @@ export default function App() {
   const [heightInput, setHeightInput] = useState(String(DEFAULT_GRID_HEIGHT));
   const [editingGridSize, setEditingGridSize] = useState(false);
 
-  const [tool, setTool] = useState<ToolMode | null>('sand');
+  const [tool, setTool] = useState<ToolMode | null>('hand');
   const [showSettings, setShowSettings] = useState(false);
   const [showInfoBar, setShowInfoBar] = useState(false);
   const [terrainLighting, setTerrainLighting] = useState(true);
@@ -698,6 +758,7 @@ export default function App() {
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const [emitterElement, setEmitterElement] = useState<FilterElement>('sand');
   const [emitterMenuOpen, setEmitterMenuOpen] = useState(false);
+  const [holeWhite, setHoleWhite] = useState(false);
   const emitterWrapRef = useRef<HTMLDivElement | null>(null);
   const [terrainElement, setTerrainElement] = useState<FilterElement>('sand');
   const [terrainMenuOpen, setTerrainMenuOpen] = useState(false);
@@ -707,7 +768,7 @@ export default function App() {
   const [terrainMenuTab, setTerrainMenuTab] = useState<FilterCategory>('solid');
   const [hopperMode, setHopperMode] = useState<HopperMode>('solid');
   const [hopperDirection, setHopperDirection] = useState<HopperDirection>('up');
-  const [eraseTargets, setEraseTargets] = useState<EraseTarget[]>(['blocks', 'elements']);
+  const [eraseTargets, setEraseTargets] = useState<EraseTarget[]>(['walls', 'elements']);
   const [eraserMenuOpen, setEraserMenuOpen] = useState(false);
   const eraserWrapRef = useRef<HTMLDivElement | null>(null);
   const [eraserSizeMode, setEraserSizeMode] = useState<'default' | 'exact'>('default');
@@ -726,6 +787,10 @@ export default function App() {
   const [objectHeight, setObjectHeight] = useState(DEFAULT_OBJECT_HEIGHT);
   const [objectWidthInput, setObjectWidthInput] = useState(String(DEFAULT_OBJECT_WIDTH));
   const [objectHeightInput, setObjectHeightInput] = useState(String(DEFAULT_OBJECT_HEIGHT));
+  const [forgeShape, setForgeShape] = useState<ForgeShape>('2x3');
+  const [forgeMetal, setForgeMetal] = useState<ForgeMetal>('gold');
+  const [forgeMenuOpen, setForgeMenuOpen] = useState(false);
+  const forgeWrapRef = useRef<HTMLDivElement | null>(null);
   const [hopperMenuOpen, setHopperMenuOpen] = useState(false);
   const hopperWrapRef = useRef<HTMLDivElement | null>(null);
   const toolHoldTimerRef = useRef<number | null>(null);
@@ -771,13 +836,14 @@ export default function App() {
     ironCount: 0,
     copperCount: 0,
     compostCount: 0,
+    mudCount: 0,
     moltenGoldCount: 0,
     moltenQuartzCount: 0,
     moltenIronCount: 0,
     moltenCopperCount: 0,
     acidCount: 0,
     gasCount: 0,
-    blockCount: 0,
+    wallCount: 0,
     terrainCount: 0,
     laserCount: 0,
     conveyorCount: 0,
@@ -985,6 +1051,7 @@ export default function App() {
       gravSmoothRef.current = { gx: Math.sin(rad), gy: Math.cos(rad), initialized: true };
     }
     canvasIoRef.current?.importData(data, nextW, nextH);
+    if (data.slime) setSlimeActive(true);
     setImportError(null);
     if (warnings.length > 0) {
       setImportNotice(`Cargado con ${warnings.length} aviso${warnings.length === 1 ? '' : 's'} (códigos ignorados).`);
@@ -1264,6 +1331,7 @@ export default function App() {
     setEmitterMenuOpen(false);
     setFilterMenuOpen(false);
     setHopperMenuOpen(false);
+    setForgeMenuOpen(false);
   }, []);
 
   const openToolMenu = useCallback(
@@ -1277,6 +1345,7 @@ export default function App() {
       else if (id === 'emitter') setEmitterMenuOpen(true);
       else if (id === 'conveyor') setFilterMenuOpen(true);
       else if (id === 'hopper') setHopperMenuOpen(true);
+      else if (id === 'forge') setForgeMenuOpen(true);
     },
     [closeAllToolMenus]
   );
@@ -1352,7 +1421,7 @@ export default function App() {
 
   // Close inline toolbar popovers when clicking outside them
   useEffect(() => {
-    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !toolbarMenuOpen && !terrainMenuOpen) return;
+    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !toolbarMenuOpen && !terrainMenuOpen && !forgeMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (terrainMenuOpen && terrainWrapRef.current && !terrainWrapRef.current.contains(target)) {
@@ -1373,6 +1442,9 @@ export default function App() {
       if (objectMenuOpen && objectWrapRef.current && !objectWrapRef.current.contains(target)) {
         setObjectMenuOpen(false);
       }
+      if (forgeMenuOpen && forgeWrapRef.current && !forgeWrapRef.current.contains(target)) {
+        setForgeMenuOpen(false);
+      }
       if (hopperMenuOpen && hopperWrapRef.current && !hopperWrapRef.current.contains(target)) {
         setHopperMenuOpen(false);
       }
@@ -1382,7 +1454,7 @@ export default function App() {
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, toolbarMenuOpen, terrainMenuOpen]);
+  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, toolbarMenuOpen, terrainMenuOpen, forgeMenuOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1420,17 +1492,19 @@ export default function App() {
       } else if (e.key === '1') {
         handleSelectTool('sand');
       } else if (e.key === '2') {
-        handleSelectTool('block');
+        handleSelectTool('wall');
       } else if (e.key === '3') {
         handleSelectTool('conveyor');
       } else if (e.key === '4') {
         handleSelectTool('hopper');
       } else if (e.key === '5') {
         handleSelectTool('compost');
+      } else if (e.key === 'z' || e.key === 'Z') {
+        handleSelectTool('sieve');
+      } else if (e.key === 'n' || e.key === 'N') {
+        handleSelectTool('mud');
       } else if (e.key === 'a' || e.key === 'A') {
         handleSelectTool('emitter');
-      } else if (e.key === 'n' || e.key === 'N') {
-        handleSelectTool('sink');
       } else if (e.key === 'i' || e.key === 'I') {
         handleSelectTool('acid');
       } else if (e.key === 'g' || e.key === 'G') {
@@ -1484,7 +1558,7 @@ export default function App() {
   }, [paused, handleSelectTool]);
 
   const toolById = (id: ToolMode) => TOOL_OPTIONS.find((t) => t.id === id)!;
-  const blockTools = BLOCK_TOOL_IDS.map(toolById);
+  const buildTools = BUILD_TOOL_IDS.map(toolById);
   const solidElementTools = SOLID_ELEMENT_IDS.map(toolById);
   const liquidElementTools = LIQUID_ELEMENT_IDS.map(toolById);
   const gasElementTools = GAS_ELEMENT_IDS.map(toolById);
@@ -1580,8 +1654,9 @@ export default function App() {
     const isEmitter = item.id === 'emitter';
     const isTerrain = item.id === 'terrain';
     const isObject = item.id === 'object';
+    const isForge = item.id === 'forge';
     const hasPopup =
-      isTerrain || isConveyor || isEmitter || isHopper || item.id === 'hand' || item.id === 'eraser' || isObject;
+      isTerrain || isConveyor || isEmitter || isHopper || item.id === 'hand' || item.id === 'eraser' || isObject || isForge;
     const sizeHint =
       item.id === 'hand'
         ? ` · ${handSize} × ${handSize} px`
@@ -1598,7 +1673,9 @@ export default function App() {
         aria-label={item.label}
         aria-pressed={isActive}
         aria-expanded={
-          isTerrain
+          isForge
+            ? forgeMenuOpen
+            : isTerrain
             ? terrainMenuOpen
             : isConveyor
               ? filterMenuOpen
@@ -1693,7 +1770,7 @@ export default function App() {
           <ToolIcon
             tool={item.id}
             filterElements={filterElements}
-            emitterElement={emitterElement}
+            emitterElement={holeWhite ? emitterElement : null}
             terrainElement={terrainElement}
             hopperMode={hopperMode}
             hopperDirection={hopperDirection}
@@ -1874,6 +1951,43 @@ export default function App() {
       );
     }
 
+    if (isForge) {
+      const choice = (checked: boolean) =>
+        `min-h-[34px] px-2.5 text-xs font-medium border whitespace-nowrap ${
+          checked ? 'bg-[#2a2d32] border-[#e5a94c] text-[#f2ece1]' : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf]'
+        }`;
+      return (
+        <div key={item.id} ref={forgeWrapRef} className="relative">
+          {button}
+          {forgeMenuOpen && (
+            <ViewportPopup
+              anchorRef={forgeWrapRef}
+              role="group"
+              ariaLabel="Receta de la forja"
+              className="min-w-[156px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+            >
+              <span className="text-[10px] text-[#8d8477]">Forma</span>
+              <div className="grid grid-cols-2 gap-1">
+                {(Object.keys(FORGE_SHAPES) as ForgeShape[]).map((id) => (
+                  <button key={id} type="button" aria-pressed={forgeShape === id} onClick={() => setForgeShape(id)} className={choice(forgeShape === id)}>
+                    {FORGE_SHAPES[id].label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10px] text-[#8d8477]">Material</span>
+              <div className="grid grid-cols-2 gap-1">
+                {([['gold', 'Oro'], ['copper', 'Cobre'], ['iron', 'Hierro'], ['quartz', 'Cuarzo']] as [ForgeMetal, string][]).map(([id, label]) => (
+                  <button key={id} type="button" aria-pressed={forgeMetal === id} onClick={() => setForgeMetal(id)} className={choice(forgeMetal === id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </ViewportPopup>
+          )}
+        </div>
+      );
+    }
+
     if (isHopper) {
       return (
         <div key={item.id} ref={hopperWrapRef} className="relative">
@@ -1933,8 +2047,8 @@ export default function App() {
           {isOpen && (
             <ViewportPopup
               anchorRef={wrapRef}
-              role={isConveyor ? 'group' : 'radiogroup'}
-              ariaLabel={isConveyor ? 'Elementos a filtrar' : isTerrain ? 'Elemento del terreno' : 'Elemento a crear'}
+              role={isConveyor || isEmitter ? 'group' : 'radiogroup'}
+              ariaLabel={isConveyor ? 'Elementos a filtrar' : isTerrain ? 'Elemento del terreno' : 'Tipo de agujero'}
               className="min-w-[176px] w-[196px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
             >
               {isConveyor && (
@@ -1943,6 +2057,27 @@ export default function App() {
                 </div>
               )}
 
+              {isEmitter &&
+                [false, true].map((white) => (
+                  <label
+                    key={String(white)}
+                    className="min-h-[34px] px-2.5 flex items-center gap-2 text-xs font-medium border border-[#2e3238] bg-[#1a1c1f] text-[#f2ece1] cursor-pointer select-none shrink-0"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={holeWhite === white}
+                      onChange={() => {
+                        setHoleWhite(white);
+                        if (!white) setEmitterMenuOpen(false);
+                      }}
+                      className="accent-[#e5a94c]"
+                    />
+                    {white ? 'Agujero blanco' : 'Agujero negro'}
+                  </label>
+                ))}
+
+              {(!isEmitter || holeWhite) && (
+              <>
               {/* Elementos seleccionados siempre visibles arriba de las pestañas */}
               {selectedOptions.length > 0 && (
                 <div className="flex flex-col gap-1 pb-1.5 mb-0.5 border-b border-[#2a2d33] shrink-0">
@@ -2055,6 +2190,8 @@ export default function App() {
                   ))
                 )}
               </div>
+              </>
+              )}
             </ViewportPopup>
           )}
         </div>
@@ -2079,13 +2216,14 @@ export default function App() {
     stats.ironCount === 0 &&
     stats.copperCount === 0 &&
     stats.compostCount === 0 &&
+    stats.mudCount === 0 &&
     stats.moltenGoldCount === 0 &&
     stats.moltenQuartzCount === 0 &&
     stats.moltenIronCount === 0 &&
     stats.moltenCopperCount === 0 &&
     stats.acidCount === 0 &&
     stats.gasCount === 0 &&
-    stats.blockCount === 0 &&
+    stats.wallCount === 0 &&
     stats.terrainCount === 0 &&
     stats.laserCount === 0 &&
     stats.conveyorCount === 0 &&
@@ -2094,9 +2232,9 @@ export default function App() {
     stats.holeCount === 0 &&
     stats.portalCount === 0;
 
-  const row1Blocks = (
-    <div key="row-blocks" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 1: Bloques">
-      {blockTools.map(renderToolButton)}
+  const row1Build = (
+    <div key="row-build" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 1: Construcción">
+      {buildTools.map(renderToolButton)}
     </div>
   );
 
@@ -2120,13 +2258,13 @@ export default function App() {
     </div>
   );
 
-  const allToolbarRows = [row1Blocks, row2Tools, row3Solids, row4LiquidsAndGases];
+  const allToolbarRows = [row1Build, row2Tools, row3Solids, row4LiquidsAndGases];
   const visibleToolbarRows =
     toolbarMode === '1'
       ? [allToolbarRows[toolbarRowIndex % 4]]
       : toolbarMode === '2'
         ? toolbarRowIndex % 2 === 0
-          ? [row1Blocks, row2Tools]
+          ? [row1Build, row2Tools]
           : [row3Solids, row4LiquidsAndGases]
         : allToolbarRows;
 
@@ -2489,19 +2627,20 @@ export default function App() {
                 ['Hierro', stats.ironCount, '#98a2b0'],
                 ['Cobre', stats.copperCount, '#d97f45'],
                 ['Compost', stats.compostCount, '#6fae60'],
+                ['Lodo', stats.mudCount, '#b0825a'],
                 ['Oro Liq', stats.moltenGoldCount, '#ffd640'],
                 ['Cuarzo Liq', stats.moltenQuartzCount, '#f4b8cc'],
                 ['Hierro Liq', stats.moltenIronCount, '#c86234'],
                 ['Cobre Liq', stats.moltenCopperCount, '#ffc280'],
                 ['Ácido', stats.acidCount, '#c4ee3a'],
                 ['Gas', stats.gasCount, '#9fd62a'],
-                ['Bloques', stats.blockCount, '#c8c0b4'],
+                ['Muros', stats.wallCount, '#c8c0b4'],
                 ['Terreno', stats.terrainCount, '#c49c52'],
                 ['Láser', stats.laserCount, '#ef6a6a'],
                 ['Cintas', stats.conveyorCount, '#e58b8b'],
                 ['Tolvas', stats.hopperCount, '#b5bcc6'],
                 ['Filtros', stats.filterCount, '#c0c6d0'],
-                ['AB/AN', stats.holeCount, '#f2f2f0'],
+                ['Agujeros', stats.holeCount, '#f2f2f0'],
                 ['Portales', stats.portalCount, '#6ba4f8'],
               ] as const
             )
@@ -2522,11 +2661,11 @@ export default function App() {
               type="button"
               onClick={handleUndo}
               disabled={undoCount === 0}
-              aria-label={undoCount > 0 ? `Deshacer último bloque fijo (${undoCount})` : 'Nada que deshacer'}
+              aria-label={undoCount > 0 ? `Deshacer último muro (${undoCount})` : 'Nada que deshacer'}
               title={
                 undoCount > 0
-                  ? `Deshacer bloque fijo (Ctrl+Z) · ${undoCount} en historial`
-                  : 'Deshacer bloque fijo (nada en historial)'
+                  ? `Deshacer muro (Ctrl+Z) · ${undoCount} en historial`
+                  : 'Deshacer muro (nada en historial)'
               }
               className={`w-[30px] h-[30px] flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
                 undoCount > 0
@@ -2690,9 +2829,11 @@ export default function App() {
               gridHeight={gridHeight}
               background={background}
               tool={tool}
-              emitterElement={emitterElement}
+              emitterElement={holeWhite ? emitterElement : null}
               terrainElement={terrainElement}
               filterElements={filterElements}
+              forgeShape={forgeShape}
+              forgeMetal={forgeMetal}
               hopperMode={hopperMode}
               handSize={handSize}
               eraserSize={eraserSize}
@@ -2787,13 +2928,15 @@ export default function App() {
                 Hierro: stats.ironCount,
                 Cobre: stats.copperCount,
                 Compost: stats.compostCount,
+                Lodo: stats.mudCount,
+                Tamiz: stats.hopperCount,
                 'Oro Liq': stats.moltenGoldCount,
                 'Cuarzo Liq': stats.moltenQuartzCount,
                 'Hierro Liq': stats.moltenIronCount,
                 'Cobre Liq': stats.moltenCopperCount,
                 Ácido: stats.acidCount,
                 Gas: stats.gasCount,
-                Bloque: stats.blockCount,
+                Muro: stats.wallCount,
                 Cinta: stats.conveyorCount,
                 Tolva: stats.hopperCount,
                 Filtro: stats.filterCount,

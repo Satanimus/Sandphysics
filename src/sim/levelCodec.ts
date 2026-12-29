@@ -1,4 +1,4 @@
-import type { HopperDirection, HopperMode } from './types';
+import type { ForgeShape, HopperDirection, HopperMode } from './types';
 import {
   ACID,
   COAL,
@@ -14,6 +14,7 @@ import {
   MOLTEN_GOLD,
   MOLTEN_IRON,
   MOLTEN_QUARTZ,
+  MUD,
   OIL,
   QUARTZ,
   ROCK,
@@ -35,8 +36,8 @@ import {
  *      1. Añade su constante en `sandEngine.ts` (y en `PaintableMat`).
  *      2. Añádelo al final de `ELEMENT_TO_CODE` con el siguiente número libre (ej. 13, 14…).
  *      3. `CODE_TO_ELEMENT` se actualiza automáticamente.
- *  - Para agregar un nuevo TIPO DE BLOQUE fijo:
- *      1. Reserva la siguiente letra MAYÚSCULA libre en `BLOCK_CODES` (actualmente libre desde `I`).
+ *  - Para agregar un nuevo TIPO DE CUADRANTE fijo:
+ *      1. Reserva la siguiente letra MAYÚSCULA libre en `TILE_CODES` (actualmente libre desde `K`).
  *      2. Añade su variante en `EncodedFixedTile`.
  *      3. Añade su serialización en `encodeFixedTile` y su lectura en `parseToken`.
  *      4. Conecta su lectura/escritura en `SandEngine.exportLevelData` / `importLevelData`.
@@ -46,7 +47,7 @@ import {
  *
  *  ESTRUCTURA DEL ARCHIVO (.txt plano):
  *    Cabecera: `v<ver>.<cols>x<rows>[.g<gravedad>];`
- *      - Incluye bloques fijos, cuadrantes 5×5 llenos (A) y partículas sueltas por
+ *      - Incluye muros, cuadrantes 5×5 llenos (A) y partículas sueltas por
  *        conteo en cuadrantes parciales o mixtos (Z) cuando existan.
  *      - `g` = Ángulo de gravedad en grados enteros (opcional, solo si ≠ 0).
  *
@@ -89,7 +90,8 @@ export const ELEMENT_TO_CODE: Record<PaintableMat, number> = {
   [MOLTEN_QUARTZ]: 19, // Cuarzo Liq
   [MOLTEN_IRON]: 20, // Hierro Liq
   [MOLTEN_COPPER]: 21, // Cobre Liq
-  // Próximos elementos: 22, 23, 24...
+  [MUD]: 22, // Lodo
+  // Próximos elementos: 23, 24...
 };
 
 /** Traducción inversa generada automáticamente desde ELEMENT_TO_CODE */
@@ -98,19 +100,20 @@ export const CODE_TO_ELEMENT: Record<number, PaintableMat> = Object.fromEntries(
 );
 
 /**
- * 2. CÓDIGOS DE BLOQUE / CUADRANTE (letra mayúscula fija).
- *    Próximas letras libres para futuros bloques: 'I', 'J', 'K', ...
+ * 2. CÓDIGOS DE CUADRANTE (letra mayúscula fija).
+ *    Próximas letras libres: 'K', 'L', ...
  */
-export const BLOCK_CODES = {
+export const TILE_CODES = {
   FULL_ELEMENT: 'A', // A<el>                     → cuadrante 5×5 lleno de 1 solo elemento
   TERRAIN: 'B', // B<el>                     → bloque de terreno (siempre vida máxima)
   LASER: 'C', // C<a=on|b=off><grados>     → láser encendido/apagado y ángulo entero
   HOPPER: 'D', // D<modo><empuje>[salida]   → tolva (salida opcional si gira)
-  SOLID_BLOCK: 'E', // E                         → bloque sólido fijo
+  WALL: 'E', // E                         → muro (sólido fijo)
   CONVEYOR: 'F', // F<a=←|b=→>[el.el…]       → cinta o filtro si lleva elementos
   HOLE: 'G', // Ga (AN) | Gb<el> (AB)     → agujero negro o agujero blanco
   PORTAL: 'H', // H<a=ent|b=sal><idPar>     → portal enlazado por id numérico
-  // Próximos bloques: 'I', 'J', 'K', ...
+  FORGE: 'I', // I<empuje><a=2x3|b=4x4><el>.<cargado> → forja 10×10, en su cuadrante inferior izquierdo
+  OCCUPIED: 'J', // J                         → cuadrante ocupado por un objeto mayor
   LOOSE: 'Z', // Z<el>.<cant>…             → partículas sueltas por conteo
   EMPTY: '_', // _ o _*N                   → cuadrante vacío
 } as const;
@@ -120,12 +123,14 @@ export const HOPPER_MODE_TO_CODE: Record<HopperMode, string> = {
   solid: 'a',
   liquid: 'b',
   gas: 'c',
+  sieve: 'd', // Tamiz
 };
 
 export const CODE_TO_HOPPER_MODE: Record<string, HopperMode> = {
   a: 'solid',
   b: 'liquid',
   c: 'gas',
+  d: 'sieve',
 };
 
 /** Subcódigos para Tolva (D): dirección de empuje y salida */
@@ -155,13 +160,15 @@ export const CODE_TO_CONVEYOR_DIR: Record<string, -1 | 1> = {
 };
 
 export type EncodedFixedTile =
-  | { kind: 'block' }
+  | { kind: 'wall' }
   | { kind: 'terrain'; mat: PaintableMat }
   | { kind: 'laser'; on: boolean; angleDeg: number }
   | { kind: 'hopper'; mode: HopperMode; dir: HopperDirection; out: HopperDirection }
   | { kind: 'conveyor'; dir: -1 | 1; filterMats: PaintableMat[] }
   | { kind: 'hole'; mat: PaintableMat | null }
-  | { kind: 'portal'; side: 'a' | 'b'; pairId: number };
+  | { kind: 'portal'; side: 'a' | 'b'; pairId: number }
+  | { kind: 'forge'; dir: HopperDirection; shape: ForgeShape; mat: PaintableMat; count: number }
+  | { kind: 'occupied' };
 
 export interface LooseCount {
   mat: PaintableMat;
@@ -185,36 +192,42 @@ export interface LevelData {
   cols: number;
   rows: number;
   gravityAngle: number;
+  /** Posición del slime en píxeles; `y` se mide desde el suelo */
+  slime?: { x: number; y: number };
   tiles: EncodedTile[];
 }
 
 function encodeFixedTile(tile: EncodedFixedTile): string {
   switch (tile.kind) {
-    case 'block':
-      return BLOCK_CODES.SOLID_BLOCK;
+    case 'forge':
+      return `${TILE_CODES.FORGE}${HOPPER_DIR_TO_CODE[tile.dir]}${tile.shape === '2x3' ? 'a' : 'b'}${ELEMENT_TO_CODE[tile.mat]}.${tile.count}`;
+    case 'occupied':
+      return TILE_CODES.OCCUPIED;
+    case 'wall':
+      return TILE_CODES.WALL;
     case 'terrain':
-      return `${BLOCK_CODES.TERRAIN}${ELEMENT_TO_CODE[tile.mat]}`;
+      return `${TILE_CODES.TERRAIN}${ELEMENT_TO_CODE[tile.mat]}`;
     case 'laser': {
       const state = tile.on ? 'a' : 'b';
       const deg = ((Math.round(tile.angleDeg) % 360) + 360) % 360;
-      return `${BLOCK_CODES.LASER}${state}${deg}`;
+      return `${TILE_CODES.LASER}${state}${deg}`;
     }
     case 'hopper': {
-      const base = `${BLOCK_CODES.HOPPER}${HOPPER_MODE_TO_CODE[tile.mode]}${HOPPER_DIR_TO_CODE[tile.dir]}`;
+      const base = `${TILE_CODES.HOPPER}${HOPPER_MODE_TO_CODE[tile.mode]}${HOPPER_DIR_TO_CODE[tile.dir]}`;
       return tile.out !== tile.dir ? `${base}${HOPPER_DIR_TO_CODE[tile.out]}` : base;
     }
     case 'conveyor': {
       const dirCode = CONVEYOR_DIR_TO_CODE[tile.dir];
-      if (!tile.filterMats.length) return `${BLOCK_CODES.CONVEYOR}${dirCode}`;
+      if (!tile.filterMats.length) return `${TILE_CODES.CONVEYOR}${dirCode}`;
       const mats = tile.filterMats.map((m) => ELEMENT_TO_CODE[m]).join('.');
-      return `${BLOCK_CODES.CONVEYOR}${dirCode}${mats}`;
+      return `${TILE_CODES.CONVEYOR}${dirCode}${mats}`;
     }
     case 'hole':
       return tile.mat === null
-        ? `${BLOCK_CODES.HOLE}a`
-        : `${BLOCK_CODES.HOLE}b${ELEMENT_TO_CODE[tile.mat]}`;
+        ? `${TILE_CODES.HOLE}a`
+        : `${TILE_CODES.HOLE}b${ELEMENT_TO_CODE[tile.mat]}`;
     case 'portal':
-      return `${BLOCK_CODES.PORTAL}${tile.side}${tile.pairId}`;
+      return `${TILE_CODES.PORTAL}${tile.side}${tile.pairId}`;
   }
 }
 
@@ -225,20 +238,20 @@ function encodeLoose(loose: LooseCount[]): string {
     if (code === undefined || item.count <= 0) continue;
     parts.push(`${code}.${Math.round(item.count)}`);
   }
-  return parts.length ? `${BLOCK_CODES.LOOSE}${parts.join('.')}` : '';
+  return parts.length ? `${TILE_CODES.LOOSE}${parts.join('.')}` : '';
 }
 
 function encodeCell(tile: EncodedTile | undefined): string {
-  if (!tile) return BLOCK_CODES.EMPTY;
+  if (!tile) return TILE_CODES.EMPTY;
   const parts: string[] = [];
   if (tile.fixed) parts.push(encodeFixedTile(tile.fixed));
   if (tile.fullMat !== undefined) {
-    parts.push(`${BLOCK_CODES.FULL_ELEMENT}${ELEMENT_TO_CODE[tile.fullMat]}`);
+    parts.push(`${TILE_CODES.FULL_ELEMENT}${ELEMENT_TO_CODE[tile.fullMat]}`);
   } else if (tile.loose && tile.loose.length > 0) {
     const z = encodeLoose(tile.loose);
     if (z) parts.push(z);
   }
-  return parts.length ? parts.join('+') : BLOCK_CODES.EMPTY;
+  return parts.length ? parts.join('+') : TILE_CODES.EMPTY;
 }
 
 /**
@@ -247,20 +260,21 @@ function encodeCell(tile: EncodedTile | undefined): string {
 export function encodeLevel(data: LevelData): string {
   const gravDeg = Math.round(data.gravityAngle);
   const gravPart = gravDeg !== 0 ? `.g${gravDeg}` : '';
-  const header = `v${FORMAT_VERSION}.${data.cols}x${data.rows}${gravPart};`;
+  const slimePart = data.slime ? `.s${data.slime.x}_${data.slime.y}` : '';
+  const header = `v${FORMAT_VERSION}.${data.cols}x${data.rows}${gravPart}${slimePart};`;
 
   const grid = new Map<string, EncodedTile>();
   let maxRow = -1;
   for (const t of data.tiles) {
     if (t.col < 0 || t.col >= data.cols || t.rowFromBottom < 0 || t.rowFromBottom >= data.rows) continue;
     const token = encodeCell(t);
-    if (token === BLOCK_CODES.EMPTY) continue;
+    if (token === TILE_CODES.EMPTY) continue;
     grid.set(`${t.col},${t.rowFromBottom}`, t);
     if (t.rowFromBottom > maxRow) maxRow = t.rowFromBottom;
   }
 
   if (maxRow < 0) {
-    return `${header}${BLOCK_CODES.EMPTY}*${data.cols};;`;
+    return `${header}${TILE_CODES.EMPTY}*${data.cols};;`;
   }
 
   const rowsOut: string[] = [];
@@ -307,26 +321,26 @@ function parseSubToken(
   target: EncodedTile,
   warnings: string[]
 ): void {
-  if (!raw || raw === BLOCK_CODES.EMPTY) return;
+  if (!raw || raw === TILE_CODES.EMPTY) return;
   const head = raw[0];
   const rest = raw.slice(1);
 
   switch (head) {
-    case BLOCK_CODES.FULL_ELEMENT: {
+    case TILE_CODES.FULL_ELEMENT: {
       const elCode = parseInt(rest.split('.')[0], 10);
       const mat = CODE_TO_ELEMENT[elCode];
       if (mat !== undefined) target.fullMat = mat;
       else warnings.push(`Elemento desconocido en ${raw}`);
       return;
     }
-    case BLOCK_CODES.TERRAIN: {
+    case TILE_CODES.TERRAIN: {
       const elCode = parseInt(rest.split('.')[0], 10);
       const mat = CODE_TO_ELEMENT[elCode];
       if (mat !== undefined) target.fixed = { kind: 'terrain', mat };
       else warnings.push(`Terreno desconocido en ${raw}`);
       return;
     }
-    case BLOCK_CODES.LASER: {
+    case TILE_CODES.LASER: {
       const stateChar = rest[0];
       const anglePart = rest.slice(1).split('.')[0];
       const angleDeg = parseFloat(anglePart);
@@ -337,7 +351,7 @@ function parseSubToken(
       }
       return;
     }
-    case BLOCK_CODES.HOPPER: {
+    case TILE_CODES.HOPPER: {
       const mode = CODE_TO_HOPPER_MODE[rest[0]];
       const dir = CODE_TO_HOPPER_DIR[rest[1]];
       const out = CODE_TO_HOPPER_DIR[rest[2]] ?? dir;
@@ -348,11 +362,27 @@ function parseSubToken(
       }
       return;
     }
-    case BLOCK_CODES.SOLID_BLOCK: {
-      target.fixed = { kind: 'block' };
+    case TILE_CODES.FORGE: {
+      const match = /^.([abcd])([ab])(\d+)\.(\d+)$/.exec(raw);
+      const mat = match ? CODE_TO_ELEMENT[Number(match[3])] : undefined;
+      if (match && mat !== undefined) {
+        target.fixed = {
+          kind: 'forge',
+          dir: CODE_TO_HOPPER_DIR[match[1]],
+          shape: match[2] === 'a' ? '2x3' : '4x4',
+          mat,
+          count: Number(match[4]),
+        };
+      }
+      break;
+    }
+    case TILE_CODES.OCCUPIED:
+      break;
+    case TILE_CODES.WALL: {
+      target.fixed = { kind: 'wall' };
       return;
     }
-    case BLOCK_CODES.CONVEYOR: {
+    case TILE_CODES.CONVEYOR: {
       const dir = CODE_TO_CONVEYOR_DIR[rest[0]];
       if (!dir) {
         warnings.push(`Cinta inválida: ${raw}`);
@@ -370,7 +400,7 @@ function parseSubToken(
       target.fixed = { kind: 'conveyor', dir, filterMats };
       return;
     }
-    case BLOCK_CODES.HOLE: {
+    case TILE_CODES.HOLE: {
       if (rest[0] === 'a') {
         target.fixed = { kind: 'hole', mat: null };
       } else if (rest[0] === 'b') {
@@ -383,7 +413,7 @@ function parseSubToken(
       }
       return;
     }
-    case BLOCK_CODES.PORTAL: {
+    case TILE_CODES.PORTAL: {
       const side = rest[0];
       const pairId = parseInt(rest.slice(1).split('.')[0], 10);
       if ((side === 'a' || side === 'b') && Number.isFinite(pairId) && pairId >= 1) {
@@ -393,7 +423,7 @@ function parseSubToken(
       }
       return;
     }
-    case BLOCK_CODES.LOOSE: {
+    case TILE_CODES.LOOSE: {
       const parsed = parseLooseSegment(rest);
       if (parsed.length > 0) target.loose = parsed;
       return;
@@ -440,8 +470,11 @@ export function decodeLevel(rawInput: string): DecodeResult {
   }
 
   let gravityAngle = 0;
+  let slime: LevelData['slime'];
   for (let i = 2; i < headerParts.length; i++) {
     const extra = headerParts[i];
+    const pos = /^s(\d+)_(\d+)$/.exec(extra);
+    if (pos) slime = { x: Number(pos[1]), y: Number(pos[2]) };
     if (extra.startsWith('g')) {
       const g = parseFloat(extra.slice(1));
       if (Number.isFinite(g)) gravityAngle = g;
@@ -481,9 +514,9 @@ export function decodeLevel(rawInput: string): DecodeResult {
         }
 
         // Permitir espacio si alguien lo escribió manualmente
-        const normalized = cellCode === ' ' || cellCode === '' ? BLOCK_CODES.EMPTY : cellCode;
+        const normalized = cellCode === ' ' || cellCode === '' ? TILE_CODES.EMPTY : cellCode;
 
-        if (normalized !== BLOCK_CODES.EMPTY) {
+        if (normalized !== TILE_CODES.EMPTY) {
           const subParts = normalized.split('+');
           for (let k = 0; k < repeat; k++) {
             const tile: EncodedTile = { col: col + k, rowFromBottom: r };
@@ -502,7 +535,7 @@ export function decodeLevel(rawInput: string): DecodeResult {
 
   return {
     ok: true,
-    data: { version, cols, rows, gravityAngle, tiles },
+    data: { version, cols, rows, gravityAngle, slime, tiles },
     warnings,
   };
 }

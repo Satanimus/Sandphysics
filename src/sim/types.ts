@@ -1,14 +1,14 @@
 export type ToolMode =
   | 'sand'
-  | 'block'
+  | 'wall'
   | 'terrain'
   | 'drill'
   | 'laser'
   | 'conveyor'
   | 'hopper'
   | 'emitter'
-  | 'sink'
   | 'portal'
+  | 'forge'
   | 'water'
   | 'snow'
   | 'lava'
@@ -29,6 +29,8 @@ export type ToolMode =
   | 'molten_copper'
   | 'acid'
   | 'gas'
+  | 'mud'
+  | 'sieve'
   | 'hand'
   | 'eraser'
   | 'object';
@@ -72,12 +74,22 @@ export type FilterElement =
   | 'molten_iron'
   | 'molten_copper'
   | 'acid'
-  | 'gas';
+  | 'gas'
+  | 'mud';
 
 /** Qué mueve la tolva: sólidos, líquidos (bomba) o gases */
-export type HopperMode = 'solid' | 'liquid' | 'gas';
+export type HopperMode = 'solid' | 'liquid' | 'gas' | 'sieve';
 
-export type EraseTarget = 'blocks' | 'elements';
+export type EraseTarget = 'walls' | 'elements';
+
+export type ForgeShape = '2x3' | '4x4';
+export type ForgeMetal = 'gold' | 'copper' | 'iron' | 'quartz';
+
+/** `w` × `h` del objeto que sale de la forja */
+export const FORGE_SHAPES: Record<ForgeShape, { w: number; h: number; label: string }> = {
+  '2x3': { w: 3, h: 2, label: '2 × 3' },
+  '4x4': { w: 4, h: 4, label: '4 × 4' },
+};
 
 export type HopperDirection = 'up' | 'down' | 'left' | 'right';
 
@@ -97,13 +109,14 @@ export interface SimStats {
   ironCount: number;
   copperCount: number;
   compostCount: number;
+  mudCount: number;
   moltenGoldCount: number;
   moltenQuartzCount: number;
   moltenIronCount: number;
   moltenCopperCount: number;
   acidCount: number;
   gasCount: number;
-  blockCount: number;
+  wallCount: number;
   terrainCount: number;
   laserCount: number;
   conveyorCount: number;

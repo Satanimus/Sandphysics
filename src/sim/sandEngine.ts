@@ -1,10 +1,13 @@
-import { MAX_OBJECT_SIZE, MIN_OBJECT_SIZE, TILE_SIZE, type HoverInfo, type HopperDirection, type HopperMode, type RigidObject, type SimStats } from './types';
+import { MAX_OBJECT_SIZE, MIN_OBJECT_SIZE, TILE_SIZE, type HoverInfo, type HopperDirection, type HopperMode, type RigidObject, type SimStats, FORGE_SHAPES,
+  type ForgeShape,
+  type ForgeMetal,
+} from './types';
 import type { EncodedFixedTile, EncodedTile, LevelData, LooseCount } from './levelCodec';
 
 export const GRID_SIZE = 160;
 export const EMPTY = 0;
 export const SAND = 1;
-export const BLOCK = 2;
+export const WALL = 2;
 export const WATER = 3;
 export const SNOW = 4;
 export const CONVEYOR = 5;
@@ -28,6 +31,7 @@ export const MOLTEN_GOLD = 22;
 export const MOLTEN_QUARTZ = 23;
 export const MOLTEN_IRON = 24;
 export const MOLTEN_COPPER = 25;
+export const MUD = 26;
 
 const isMeltableOre = (m: number): boolean =>
   m === GOLD || m === QUARTZ || m === IRON || m === COPPER;
@@ -60,17 +64,47 @@ export interface HopperTile {
   /** Lado por el que entrega; difiere de `dir` en los bloques de giro */
   out: HopperDirection;
   mode: HopperMode;
+  /** Solo tamiz: acumulado propio y último tick en que absorbió */
+  sieve?: SieveState;
+  lastAbsorb?: number;
 }
 
-// hopperMask: 1/2/3 = conducto de sólidos/líquidos/gases, 4/5/6 = borde
+/** Ingredientes y productos de un tamiz */
+interface SieveState {
+  sand: number;
+  water: number;
+  quartz: number;
+  pending: PaintableMat[];
+  /** Tiene a la vez un sólido y un líquido a su alcance */
+  active: boolean;
+}
+
+const SIEVE_ABSORB_TICKS = 24;
+/** Alcance del tamiz hacia arriba: 3 bloques */
+const SIEVE_REACH = TILE_SIZE * 3;
+/** Probabilidad por pasada de que una partícula de la superficie salte */
+const SIEVE_JUMP_CHANCE = 0.3;
+/** Probabilidad por pasada de que una partícula cambie de sitio con una vecina */
+const SIEVE_JITTER_CHANCE = 0.6;
+const SIEVE_LAUNCHED = 2;
+const SIEVE_RISE_GRAVITY = 0.22;
+const SIEVE_ROCK_PRODUCTS = [IRON, COPPER, IRON, MUD] as const;
+
+/** El tamiz deja pasar sus propios productos (y los gases suben solos) */
+const passesSieve = (m: number): boolean =>
+  m === QUARTZ || m === GOLD || m === IRON || m === COPPER || m === MUD || m === STEAM || m === GAS;
+
+// hopperMask: 1/2/3/4 = conducto de sólidos/líquidos/gases/tamiz, 5..8 = borde
 const hopperModeOf = (v: number): HopperMode =>
-  v === 1 || v === 4 ? 'solid' : v === 2 || v === 5 ? 'liquid' : 'gas';
+  v === 1 || v === 5 ? 'solid' : v === 2 || v === 6 ? 'liquid' : v === 3 || v === 7 ? 'gas' : 'sieve';
 
 const isHopperCargo = (m: number, mode: HopperMode): boolean =>
-  mode === 'solid'
+  mode === 'sieve'
+    ? isLooseMat(m) && !passesSieve(m)
+    : mode === 'solid'
     ? m === SAND || m === SNOW || m === LEAVES || m === COAL || m === ROCK || m === COMPOST || m === MIX || isMeltableOre(m)
     : mode === 'liquid'
-      ? m === WATER || m === LAVA || m === OIL || m === ACID || isMoltenLiquid(m)
+      ? m === WATER || m === LAVA || m === OIL || m === ACID || m === MUD || isMoltenLiquid(m)
       : m === STEAM || m === GAS;
 
 const HOPPER_DIR_CODE: Record<HopperDirection, number> = {
@@ -128,6 +162,7 @@ export type PaintableMat =
   | typeof MOLTEN_QUARTZ
   | typeof MOLTEN_IRON
   | typeof MOLTEN_COPPER
+  | typeof MUD
   | typeof ACID
   | typeof GAS;
 
@@ -152,6 +187,7 @@ export function isLooseMat(m: number): m is PaintableMat {
     m === MOLTEN_QUARTZ ||
     m === MOLTEN_IRON ||
     m === MOLTEN_COPPER ||
+    m === MUD ||
     m === ACID ||
     m === GAS
   );
@@ -170,6 +206,7 @@ export const TERRAIN_LIFE: Record<PaintableMat, number> = {
   [MOLTEN_QUARTZ]: 4,
   [SAND]: 5,
   [COMPOST]: 5,
+  [MUD]: 5,
   [ACID]: 6,
   [COPPER]: 6,
   [MOLTEN_COPPER]: 6,
@@ -201,6 +238,7 @@ const TERRAIN_RGB: Record<PaintableMat, readonly [number, number, number]> = {
   [MOLTEN_QUARTZ]: [236, 178, 192],
   [MOLTEN_IRON]: [142, 62, 34],
   [MOLTEN_COPPER]: [246, 172, 104],
+  [MUD]: [104, 70, 42],
   [ACID]: [140, 180, 36],
   [STEAM]: [142, 160, 176],
   [GAS]: [160, 166, 72],
@@ -281,18 +319,19 @@ const FILTER_SIEVE_COLOR: Record<PaintableMat, readonly [number, number, number]
   [MOLTEN_QUARTZ]: [244, 184, 204],
   [MOLTEN_IRON]: [168, 72, 38],
   [MOLTEN_COPPER]: [255, 194, 128],
+  [MUD]: [118, 80, 48],
   [ACID]: [176, 222, 44],
   [GAS]: [206, 214, 96],
 };
 
-/** Agujeros, sin colisión. Con elemento: AB (lo crea desde el centro). Sin él: AN (elimina lo que entra) */
+/** Agujeros, sin colisión. Con elemento: agujero blanco (lo crea desde el centro). Sin él: agujero negro (elimina lo que entra) */
 export interface HoleTile {
   tx: number;
   ty: number;
   mat: PaintableMat | null;
 }
 
-// AN: 8 revisiones de borde por segundo, en orden abajo, derecha, arriba, izquierda
+// agujero negro: 8 revisiones de borde por segundo, en orden abajo, derecha, arriba, izquierda
 const SINK_CHECKS_PER_SECOND = 8;
 const SINK_SIDES: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
   [[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]],
@@ -306,6 +345,32 @@ const EMIT_INTERVAL_TICKS = 6;
 
 type PortalSide = { tx: number; ty: number } | null;
 
+interface Forge {
+  /** Esquina superior izquierda del cuadrante inferior izquierdo */
+  tx: number;
+  ty: number;
+  dir: HopperDirection;
+  shape: ForgeShape;
+  metal: ForgeMetal;
+  count: number;
+  wait: number;
+  busy: boolean;
+}
+
+const FORGE_METALS: Record<ForgeMetal, { molten: PaintableMat; solid: PaintableMat }> = {
+  gold: { molten: MOLTEN_GOLD, solid: GOLD },
+  copper: { molten: MOLTEN_COPPER, solid: COPPER },
+  iron: { molten: MOLTEN_IRON, solid: IRON },
+  quartz: { molten: MOLTEN_QUARTZ, solid: QUARTZ },
+};
+const FORGE_SIZE = TILE_SIZE * 2;
+const FORGE_VEC: Record<HopperDirection, readonly [number, number]> = {
+  up: [0, -1],
+  down: [0, 1],
+  left: [-1, 0],
+  right: [1, 0],
+};
+
 /** Pareja de portales: `a` es la entrada y `b` la salida */
 export interface PortalPair {
   a: PortalSide;
@@ -314,7 +379,7 @@ export interface PortalPair {
 
 export type FixedTileSnapshot =
   | { kind: 'empty'; tx: number; ty: number }
-  | { kind: 'block'; tx: number; ty: number }
+  | { kind: 'wall'; tx: number; ty: number }
   | { kind: 'terrain'; tx: number; ty: number; mat: PaintableMat; hp: number }
   | { kind: 'laser'; tx: number; ty: number; angle: number; on: boolean }
   | { kind: 'conveyor'; tx: number; ty: number; dir: -1 | 1 }
@@ -513,8 +578,10 @@ function clampByte(v: number): number {
 }
 
 export class SandEngine {
+  /** Forjas de 10×10, indexadas por su cuadrante inferior izquierdo */
+  private forges = new Map<string, Forge>();
   /** Qué borra la goma */
-  eraseTargets = { blocks: true, elements: true };
+  eraseTargets = { walls: true, elements: true };
   private portals: PortalPair[] = [];
   /** Celdas de entrada con salida: índice de la celda gemela + 1 */
   private portalMask = new Int32Array(0);
@@ -593,7 +660,7 @@ export class SandEngine {
   private displaceStampId = 1;
   private displaceQueue: Int32Array;
   private displaceDist: Uint8Array;
-  private blockTiles = new Set<string>();
+  private wallTiles = new Set<string>();
   private terrain = new Map<string, TerrainTile>();
   private debris: Debris[] = [];
   private terrainClock = 0;
@@ -637,6 +704,10 @@ export class SandEngine {
   private slimeSquash = 0;
   private slimeGrounded = false;
   private slimeDragging = false;
+  /** Se soltó la mano y aún quedan cosas dentro del slime */
+  private slimeReleasing = false;
+  /** Momento en que el slime se llenó al 100 %, o -1 */
+  private slimeFullSince = -1;
   private slimeHolding = false;
   private slimeHoldX = 0;
   private slimeHoldY = 0;
@@ -648,6 +719,8 @@ export class SandEngine {
   private slimeWebOmega = 0;
   private slimeWebStartDist = 0;
   private slimeWebSpeed = 0;
+  /** Impulso extra mientras el dedo sigue jalando */
+  private slimeWebPull = 0;
   private slimeWebVisualCurve = 0;
   private slimeLaunched = false;
   private slimeStickTimer = 0;
@@ -671,6 +744,11 @@ export class SandEngine {
   private hopperMask: Uint8Array;
   /** Celda interior a la que pasa lo que cae en cada píxel de borde */
   private hopperInward = new Int32Array(0);
+  /** Índice + 1 en `sieveStates` para cada celda del tamiz y los 3 cuadrantes de encima */
+  private sieveZone = new Int32Array(0);
+  private sieveStates: SieveState[] = [];
+  private rockYield = 0;
+  private rockOutside = 0;
   private hopperDriving = false;
   private pressureVisited = new Int32Array(PRESSURE_BFS_CELLS);
   private pressureStamp = 0;
@@ -695,6 +773,7 @@ export class SandEngine {
   private ironCount = 0;
   private copperCount = 0;
   private compostCount = 0;
+  private mudCount = 0;
   private moltenGoldCount = 0;
   private moltenQuartzCount = 0;
   private moltenIronCount = 0;
@@ -728,6 +807,12 @@ export class SandEngine {
 
   imageData: ImageData;
   private pixels: Uint8Array | Uint8ClampedArray;
+  slimeImageData: ImageData;
+  private slimePixels: Uint8ClampedArray;
+  private slimePrevMinX = 0;
+  private slimePrevMaxX = -1;
+  private slimePrevMinY = 0;
+  private slimePrevMaxY = -1;
 
   constructor(initialWidth = GRID_SIZE, initialHeight = GRID_SIZE) {
     this.width = Math.max(20, Math.round(initialWidth));
@@ -760,6 +845,8 @@ export class SandEngine {
 
     this.imageData = new ImageData(this.width, this.height);
     this.pixels = this.imageData.data;
+    this.slimeImageData = new ImageData(this.width, this.height);
+    this.slimePixels = this.slimeImageData.data;
     this.reset();
   }
 
@@ -815,6 +902,7 @@ export class SandEngine {
     let iron = 0;
     let copper = 0;
     let compost = 0;
+    let mud = 0;
     let moltenGold = 0;
     let moltenQuartz = 0;
     let moltenIron = 0;
@@ -862,6 +950,7 @@ export class SandEngine {
         else if (m === IRON) iron += 1;
         else if (m === COPPER) copper += 1;
         else if (m === COMPOST) compost += 1;
+        else if (m === MUD) mud += 1;
         else if (m === MOLTEN_GOLD) moltenGold += 1;
         else if (m === MOLTEN_QUARTZ) moltenQuartz += 1;
         else if (m === MOLTEN_IRON) moltenIron += 1;
@@ -874,13 +963,13 @@ export class SandEngine {
     }
 
     // Remap 5x5 structural tiles cleanly to the new dimensions
-    const newBlockTiles = new Set<string>();
-    for (const key of this.blockTiles) {
+    const newWallTiles = new Set<string>();
+    for (const key of this.wallTiles) {
       const [oxStr, oyStr] = key.split(',');
       const nx = Number(oxStr) + offsetX;
       const ny = Number(oyStr) + offsetY;
       if (nx + TILE_SIZE > 0 && nx < nw && ny + TILE_SIZE > 0 && ny < nh) {
-        newBlockTiles.add(`${nx},${ny}`);
+        newWallTiles.add(`${nx},${ny}`);
       }
     }
 
@@ -925,6 +1014,12 @@ export class SandEngine {
       }
     }
     this.holes = newHoles;
+    this.forges = new Map(
+      Array.from(this.forges.values())
+        .map((f) => ({ ...f, tx: f.tx + offsetX, ty: f.ty + offsetY }))
+        .filter((f) => f.tx >= 0 && f.tx + FORGE_SIZE <= nw && f.ty - TILE_SIZE >= 0 && f.ty + TILE_SIZE <= nh)
+        .map((f) => [`${f.tx},${f.ty}`, f])
+    );
 
     const moveSide = (side: PortalSide): PortalSide => {
       if (!side) return null;
@@ -951,16 +1046,17 @@ export class SandEngine {
     this.tickStamp = 1;
     this.held = [];
     this.heldRigids = [];
+    this.slimeReleasing = false;
     this.rigidObjects = this.rigidObjects
       .map((obj) => ({ ...obj, x: obj.x + offsetX, y: obj.y + offsetY, held: false, sleeping: false, sleepTimer: 0 }))
       .filter((obj) => obj.x >= -obj.w && obj.x <= nw + obj.w && obj.y >= -obj.h && obj.y <= nh + obj.h);
 
-    this.blockTiles = newBlockTiles;
+    this.wallTiles = newWallTiles;
     const newTerrain = new Map<string, TerrainTile>();
     for (const tile of this.terrain.values()) {
       const tx = tile.tx + offsetX;
       const ty = tile.ty + offsetY;
-      if (newBlockTiles.has(`${tx},${ty}`)) newTerrain.set(`${tx},${ty}`, { ...tile, tx, ty });
+      if (newWallTiles.has(`${tx},${ty}`)) newTerrain.set(`${tx},${ty}`, { ...tile, tx, ty });
     }
     this.terrain = newTerrain;
     this.terrainMask = new Uint8Array(newSize);
@@ -985,7 +1081,7 @@ export class SandEngine {
     for (const tile of this.lasers.values()) {
       const tx = tile.tx + offsetX;
       const ty = tile.ty + offsetY;
-      if (newBlockTiles.has(`${tx},${ty}`)) newLasers.set(`${tx},${ty}`, { ...tile, tx, ty, hitTime: 0 });
+      if (newWallTiles.has(`${tx},${ty}`)) newLasers.set(`${tx},${ty}`, { ...tile, tx, ty, hitTime: 0 });
     }
     this.lasers = newLasers;
     this.laserDots = [];
@@ -1025,6 +1121,7 @@ export class SandEngine {
     this.ironCount = iron;
     this.copperCount = copper;
     this.compostCount = compost;
+    this.mudCount = mud;
     this.moltenGoldCount = moltenGold;
     this.moltenQuartzCount = moltenQuartz;
     this.moltenIronCount = moltenIron;
@@ -1036,6 +1133,9 @@ export class SandEngine {
 
     this.imageData = new ImageData(nw, nh);
     this.pixels = this.imageData.data;
+    this.slimeImageData = new ImageData(nw, nh);
+    this.slimePixels = this.slimeImageData.data;
+    this.slimePrevMaxX = -1;
   }
 
   setBackground(r: number, g: number, b: number): void {
@@ -1081,6 +1181,7 @@ export class SandEngine {
     else if (m === IRON) this.ironCount += delta;
     else if (m === COPPER) this.copperCount += delta;
     else if (m === COMPOST) this.compostCount += delta;
+    else if (m === MUD) this.mudCount += delta;
     else if (m === MOLTEN_GOLD) this.moltenGoldCount += delta;
     else if (m === MOLTEN_QUARTZ) this.moltenQuartzCount += delta;
     else if (m === MOLTEN_IRON) this.moltenIronCount += delta;
@@ -1103,6 +1204,7 @@ export class SandEngine {
     this.updated.fill(0);
     this.held = [];
     this.heldRigids = [];
+    this.slimeReleasing = false;
     this.rigidObjects = [];
     this.rigidMask.fill(0);
     this.rigidMaskDirty = false;
@@ -1111,7 +1213,7 @@ export class SandEngine {
     this.displaceStampId = 1;
     this.nextRigidId = 1;
     this.lastRigidGravAngle = this.gravityAngle;
-    this.blockTiles.clear();
+    this.wallTiles.clear();
     this.terrain.clear();
     this.terrainMask.fill(0);
     this.terrainVersion += 1;
@@ -1153,9 +1255,11 @@ export class SandEngine {
     this.conveyors.clear();
     this.hoppers.clear();
     this.hopperMask.fill(0);
+    this.sieveZone.fill(0);
     this.filters.clear();
     this.filterMask.fill(0);
     this.holes.clear();
+    this.forges.clear();
     this.portals = [];
     this.portalMask.fill(0);
     this.tickStamp = 1;
@@ -1175,6 +1279,7 @@ export class SandEngine {
     this.ironCount = 0;
     this.copperCount = 0;
     this.compostCount = 0;
+    this.mudCount = 0;
     this.moltenGoldCount = 0;
     this.moltenQuartzCount = 0;
     this.moltenIronCount = 0;
@@ -1276,6 +1381,7 @@ export class SandEngine {
       ironCount: this.ironCount,
       copperCount: this.copperCount,
       compostCount: this.compostCount,
+      mudCount: this.mudCount,
       moltenGoldCount: this.moltenGoldCount,
       moltenQuartzCount: this.moltenQuartzCount,
       moltenIronCount: this.moltenIronCount,
@@ -1283,7 +1389,7 @@ export class SandEngine {
       acidCount: this.acidCount,
       gasCount: this.gasCount,
       mixCount: this.mixCount,
-      blockCount: this.blockTiles.size - this.terrain.size - this.lasers.size,
+      wallCount: this.wallTiles.size - this.terrain.size - this.lasers.size,
       laserCount: this.lasers.size,
       terrainCount: this.terrain.size,
       conveyorCount: this.conveyors.size,
@@ -1339,15 +1445,16 @@ export class SandEngine {
     if (m === MOLTEN_QUARTZ) return { x, y, label: 'Cuarzo Liq', color: '#f4b8cc' };
     if (m === MOLTEN_IRON) return { x, y, label: 'Hierro Liq', color: '#c86234' };
     if (m === MOLTEN_COPPER) return { x, y, label: 'Cobre Liq', color: '#ffc280' };
+    if (m === MUD) return { x, y, label: 'Lodo', color: '#8a5c36' };
     if (m === ACID) return { x, y, label: 'Ácido', color: '#b0de2c' };
     if (m === GAS) return { x, y, label: 'Gas', color: '#ced660' };
     if (m === FIRE) return { x, y, label: 'Fuego', color: '#ff9a38' };
     if (m === SPARK) return { x, y, label: 'Chispa', color: '#ffd278' };
-    if (m === BLOCK) {
+    if (m === WALL) {
       const laser = this.lasers.get(tileKey);
       if (laser) return { x, y, label: laser.on ? 'Láser encendido' : 'Láser apagado', color: '#ef4444' };
       const terrain = this.terrain.get(tileKey);
-      if (!terrain) return { x, y, label: 'Bloque', color: '#c8c0b4' };
+      if (!terrain) return { x, y, label: 'Muro', color: '#c8c0b4' };
       const [r, g, b] = TERRAIN_RGB[terrain.mat];
       return {
         x,
@@ -1365,14 +1472,15 @@ export class SandEngine {
     if (this.filters.has(tileKey)) return { x, y, label: 'Filtro', color: '#9298a2' };
     const hopper = this.hoppers.get(tileKey);
     if (hopper) {
+      if (hopper.mode === 'sieve') return { x, y, label: 'Tamiz', color: '#f4c2b0' };
       const hColor = hopper.mode === 'liquid' ? '#4da3ff' : hopper.mode === 'gas' ? '#9fd62a' : '#b5bcc6';
       return { x, y, label: 'Tolva', color: hColor };
     }
     const hole = this.holes.get(tileKey);
     if (hole) {
       return hole.mat === null
-        ? { x, y, label: 'AN', color: '#f2f2f0' }
-        : { x, y, label: 'AB', color: '#f2f2f0' };
+        ? { x, y, label: 'Agujero negro', color: '#f2f2f0' }
+        : { x, y, label: 'Agujero blanco', color: '#f2f2f0' };
     }
     if (this.findPortal(tileKey)) return { x, y, label: 'Portal', color: '#60a5fa' };
     return { x, y, label: 'Vacío', color: '#5e554a' };
@@ -1426,7 +1534,7 @@ export class SandEngine {
       };
     }
 
-    if (material === ACID || material === GAS) {
+    if (material === ACID || material === GAS || material === MUD) {
       const [r, g, b] = FILTER_SIEVE_COLOR[material];
       const delta = (noise - 0.5) * 30;
       return { r: clampByte(r + delta), g: clampByte(g + delta), b: clampByte(b + delta * 0.5) };
@@ -1541,7 +1649,7 @@ export class SandEngine {
     };
   }
 
-  private sampleBlockColor(lx: number, ly: number, gx: number, gy: number, size: number): PaletteStop {
+  private sampleWallColor(lx: number, ly: number, gx: number, gy: number, size: number): PaletteStop {
     const noise = (hash2D(gx, gy, this.seed + 19) - 0.5) * 14;
     let baseR = 104 + noise;
     let baseG = 99 + noise;
@@ -1666,7 +1774,7 @@ export class SandEngine {
    * Places a fixed 5x5 solid immovable block aligned to the universal 5x5 grid.
    * Replaces any loose material or conveyor tile underneath.
    */
-  placeBlockTile(rawX: number, rawY: number): number {
+  placeWallTile(rawX: number, rawY: number): number {
     const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return 0;
 
@@ -1680,7 +1788,7 @@ export class SandEngine {
     if (this.filters.delete(key)) {
       this.rebuildFilterMask();
     }
-    this.blockTiles.add(key);
+    this.wallTiles.add(key);
     if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
 
@@ -1699,12 +1807,12 @@ export class SandEngine {
           this.addCount(prevMat, -1);
           changed += 1;
         }
-        if (prevMat !== BLOCK) {
+        if (prevMat !== WALL) {
           changed += 1;
         }
 
-        const c = this.sampleBlockColor(lx, ly, gx, gy, TILE_SIZE);
-        this.mat[i] = BLOCK;
+        const c = this.sampleWallColor(lx, ly, gx, gy, TILE_SIZE);
+        this.mat[i] = WALL;
         this.colR[i] = c.r;
         this.colG[i] = c.g;
         this.colB[i] = c.b;
@@ -1725,7 +1833,7 @@ export class SandEngine {
     const key = `${left},${top}`;
     // Arrastrar sobre el mismo terreno no le devuelve la vida
     if (this.terrain.get(key)?.mat === mat) return;
-    this.placeBlockTile(left, top);
+    this.placeWallTile(left, top);
     const [r, g, b] = TERRAIN_RGB[mat];
     for (let ly = 0; ly < TILE_SIZE; ly++) {
       for (let lx = 0; lx < TILE_SIZE; lx++) {
@@ -1779,7 +1887,7 @@ export class SandEngine {
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return;
     const key = `${left},${top}`;
     if (this.lasers.has(key)) return;
-    this.placeBlockTile(left, top);
+    this.placeWallTile(left, top);
     for (let ly = 0; ly < TILE_SIZE; ly++) {
       for (let lx = 0; lx < TILE_SIZE; lx++) {
         const gx = left + lx;
@@ -1810,7 +1918,7 @@ export class SandEngine {
     const left = tile.tx + Math.round(Math.cos(step)) * TILE_SIZE;
     const top = tile.ty + Math.round(Math.sin(step)) * TILE_SIZE;
     const key = `${left},${top}`;
-    if (this.blockTiles.has(key) || this.conveyors.has(key) || this.hoppers.has(key)) return true;
+    if (this.wallTiles.has(key) || this.conveyors.has(key) || this.hoppers.has(key)) return true;
     return this.filters.has(key) || this.holes.has(key) || Boolean(this.findPortal(key));
   }
 
@@ -2004,7 +2112,7 @@ export class SandEngine {
       this.slimeVx = 0;
       this.slimeVy = 0;
     }
-    this.blockTiles.delete(key);
+    this.wallTiles.delete(key);
     for (let ly = 0; ly < TILE_SIZE; ly++) {
       for (let lx = 0; lx < TILE_SIZE; lx++) {
         const gx = tile.tx + lx;
@@ -2159,7 +2267,7 @@ export class SandEngine {
       const sx = ntx < 0 ? 0 : ntx + 2 < W ? ntx + 2 : W - 1;
       const sy = nty < 0 ? 0 : nty + 2 < H ? nty + 2 : H - 1;
       const m = this.mat[sy * W + sx];
-      return m !== BLOCK && m !== CONVEYOR;
+      return m !== WALL && m !== CONVEYOR;
     };
 
     const touchesLavaEdge = (tx: number, ty: number): boolean => {
@@ -2472,24 +2580,12 @@ export class SandEngine {
     const key = `${left},${top}`;
     if (
       this.terrain.has(key) ||
-      this.blockTiles.has(key) ||
+      this.wallTiles.has(key) ||
       this.conveyors.has(key) ||
       this.hoppers.has(key) ||
       this.filters.has(key)
     ) {
       return true;
-    }
-    const W = this.width;
-    const H = this.height;
-    const x0 = Math.max(0, left);
-    const x1 = Math.min(W - 1, left + TILE_SIZE - 1);
-    const y0 = Math.max(0, top);
-    const y1 = Math.min(H - 1, top + TILE_SIZE - 1);
-    for (let y = y0; y <= y1; y++) {
-      const row = y * W;
-      for (let x = x0; x <= x1; x++) {
-        if (this.rigidMask[row + x] !== 0) return true;
-      }
     }
     return false;
   }
@@ -2595,6 +2691,13 @@ export class SandEngine {
     const tx = Math.max(2, Math.min(this.width - 2, gx));
     const ty = Math.max(2, Math.min(this.height - 2, gy));
     const moved = Math.hypot(tx - this.slimeHoldX, ty - this.slimeHoldY);
+    if (this.slimeWebActive && moved > 0) {
+      // Todo arrastre suma impulso; jalar alejándose del slime suma el doble
+      const rx = tx - this.slimeX;
+      const ry = ty - this.slimeY;
+      const away = ((tx - this.slimeHoldX) * rx + (ty - this.slimeHoldY) * ry) / Math.max(1, Math.hypot(rx, ry));
+      this.slimeWebPull = Math.min(120, this.slimeWebPull + (moved + Math.max(0, away)) * 2.5);
+    }
     this.slimeHoldX = tx;
     this.slimeHoldY = ty;
     if (isDrill) {
@@ -2911,7 +3014,7 @@ export class SandEngine {
     }
   }
 
-  /** Superficie caminable para el slime: terreno (sólido) + bloques fijos, cintas, filtros, tolvas y objetos rígidos (atravesables) */
+  /** Superficie caminable para el slime: terreno (sólido) + muros, cintas, filtros y tolvas (atravesables; los objetos rígidos no colisionan) */
   private hasSlimeSurfaceAt(x: number, y: number): boolean {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
@@ -2919,7 +3022,7 @@ export class SandEngine {
     const i = iy * this.width + ix;
     if (this.terrainMask[i] !== 0) return true;
     const m = this.mat[i];
-    return m === BLOCK || m === CONVEYOR || this.hopperMask[i] !== 0 || this.filterMask[i] !== 0 || this.rigidMask[i] !== 0;
+    return m === WALL || m === CONVEYOR || this.hopperMask[i] !== 0 || this.filterMask[i] !== 0;
   }
 
   private slimeOverlapsSurface(cx: number, cy: number, hw: number, hh: number): boolean {
@@ -2933,14 +3036,13 @@ export class SandEngine {
     const mat = this.mat;
     const hMask = this.hopperMask;
     const fMask = this.filterMask;
-    const rMask = this.rigidMask;
     for (let y = y0; y <= y1; y++) {
       const row = y * W;
       for (let x = x0; x <= x1; x++) {
         const i = row + x;
         if (tMask[i] !== 0) return true;
         const m = mat[i];
-        if (m === BLOCK || m === CONVEYOR || hMask[i] !== 0 || fMask[i] !== 0 || rMask[i] !== 0) return true;
+        if (m === WALL || m === CONVEYOR || hMask[i] !== 0 || fMask[i] !== 0) return true;
       }
     }
     return false;
@@ -3219,6 +3321,7 @@ export class SandEngine {
 
     this.ensureTerrainMask();
     this.resolveSlimeOutOfTerrain();
+    if (this.slimeReleasing) this.releaseFromSlime();
 
     const W = this.width;
     const H = this.height;
@@ -3233,7 +3336,7 @@ export class SandEngine {
     const collHW = 1.95;
     const collHH = 1.95;
 
-    // Los bloques fijos que no son de terreno son andamios: se atraviesan al moverse y sirven de apoyo quieto
+    // Los muros que no son de terreno son andamios: se atraviesan al moverse y sirven de apoyo quieto
     const wantPassThrough =
       this.slimeWebActive ||
       (this.slimeTargetX !== null && this.slimeTargetY !== null);
@@ -3434,6 +3537,7 @@ export class SandEngine {
         this.slimeJumpCount = 0;
         if (!this.slimeWebActive) {
           this.slimeWebActive = true;
+          this.slimeWebPull = 0;
           this.slimeWebX = anchor.x;
           this.slimeWebY = anchor.y;
           const dx = this.slimeX - anchor.x;
@@ -3444,18 +3548,15 @@ export class SandEngine {
           this.slimeWebSpeed = Math.min(28, Math.hypot(this.slimeVx, this.slimeVy) * 0.4);
           this.slimeWebAngle = Math.atan2(dy, dx);
           this.slimeWebVisualCurve = 0;
-          if (dist >= 8) {
+          if (dist >= 4) {
             const tx = -Math.sin(this.slimeWebAngle);
             const ty = Math.cos(this.slimeWebAngle);
             const tangVel = this.slimeVx * tx + this.slimeVy * ty;
-            const gravSide = gnx * tx + gny * ty;
-            const swingSign = Math.abs(gravSide) > 0.15 ? Math.sign(gravSide) : this.slimeFacing >= 0 ? -1 : 1;
-            if (Math.abs(tangVel) > 12) {
-              this.slimeWebOmega = Math.max(-4.5, Math.min(4.5, tangVel / Math.max(12, dist)));
-            } else {
-              // Impulso inicial tipo péndulo: más suave si la gravedad ya tira de lado, más marcado en vertical
-              this.slimeWebOmega = Math.abs(gravSide) < 0.3 ? swingSign * 2.0 : swingSign * 0.9;
-            }
+            // Solo conservar la inercia tangencial real; sin impulso artificial en tiros verticales
+            this.slimeWebOmega =
+              Math.abs(tangVel) > 2
+                ? Math.max(-4.5, Math.min(4.5, tangVel / Math.max(12, dist)))
+                : 0;
           } else {
             this.slimeWebOmega = 0;
           }
@@ -3478,11 +3579,14 @@ export class SandEngine {
         // Aceleración elástica suave de la telaraña: arranca progresivamente y gana tensión al estirarse
         const baseMax = heldArea > 0 ? 74 : 96;
         const stretch = Math.max(0, this.slimeWebLen - 12);
-        const targetSpeed = Math.max(
-          baseMax * 0.8,
-          Math.min(baseMax + 26, baseMax * 0.78 + this.slimeWebStartDist * 0.32 + stretch * 0.12)
-        );
-        const accel = 155 + Math.min(95, stretch * 4);
+        // El impulso del dedo se disipa al dejar de moverlo
+        this.slimeWebPull *= Math.pow(0.12, dt);
+        const targetSpeed =
+          Math.max(
+            baseMax * 0.8,
+            Math.min(baseMax + 26, baseMax * 0.78 + this.slimeWebStartDist * 0.32 + stretch * 0.12)
+          ) + this.slimeWebPull;
+        const accel = 155 + Math.min(95, stretch * 4) + this.slimeWebPull * 5;
         if (this.slimeWebSpeed < targetSpeed) {
           this.slimeWebSpeed = Math.min(targetSpeed, this.slimeWebSpeed + accel * dt);
         } else {
@@ -3515,12 +3619,29 @@ export class SandEngine {
           const oldY = this.slimeY;
           const tangX = -Math.sin(this.slimeWebAngle);
           const tangY = Math.cos(this.slimeWebAngle);
+          const radX = Math.cos(this.slimeWebAngle);
+          const radY = Math.sin(this.slimeWebAngle);
           const tangGrav = gnx * tangX + gny * tangY;
-          const alpha = (tangGrav * 290) / Math.max(10, this.slimeWebLen);
+          const radialAlign = gnx * radX + gny * radY; // +1 colgando bajo el ancla, -1 sobre el ancla
+          // Evitar efecto de péndulo invertido inestable al tirar casi recto hacia abajo
+          const gravTorqueScale =
+            radialAlign < 0 && Math.abs(tangGrav) < 0.25 ? Math.abs(tangGrav) / 0.25 : 1;
+          const alpha = (tangGrav * gravTorqueScale * 290) / Math.max(10, this.slimeWebLen);
+
+          // Amortiguar poco el balanceo lateral real con inercia y mucho más cuando el movimiento es vertical
+          const horizFactor = Math.min(1, Math.abs(tangGrav) * 1.6);
+          const tangSpeed = Math.abs(this.slimeWebOmega * this.slimeWebLen);
+          const verticalRatio = 1 - Math.min(1, tangSpeed / Math.max(12, pullSpeed + 12));
+          const isNearVertical = (1 - horizFactor) * verticalRatio;
+          const dampingBase = 0.45 * (1 - isNearVertical) + 0.04 * isNearVertical;
+
           this.slimeWebOmega = Math.max(
             -4.8,
-            Math.min(4.8, (this.slimeWebOmega + alpha * dt) * Math.pow(0.45, dt))
+            Math.min(4.8, (this.slimeWebOmega + alpha * dt) * Math.pow(dampingBase, dt))
           );
+          if (Math.abs(tangGrav) < 0.08 && Math.abs(this.slimeWebOmega) < 0.08) {
+            this.slimeWebOmega = 0;
+          }
           this.slimeWebLen = Math.max(0, this.slimeWebLen - pullSpeed * dt);
           const swingScale = Math.min(1, this.slimeWebLen / 8);
           this.slimeWebAngle += this.slimeWebOmega * swingScale * dt;
@@ -3765,10 +3886,23 @@ export class SandEngine {
     this.slimeH += (targetH - this.slimeH) * lerp;
   }
 
-  private renderSlime(): void {
+  /** Dibuja el slime (y su taladro) en el búfer transparente slimeImageData para superponerlo sobre los objetos rígidos */
+  renderSlimeOverlay(handSize: number): { x: number; y: number; w: number; h: number } | null {
     const W = this.width;
     const H = this.height;
-    const data = this.pixels;
+    const data = this.slimePixels;
+
+    // Limpiar solo el rectángulo usado en el fotograma anterior
+    if (this.slimePrevMaxX >= this.slimePrevMinX && this.slimePrevMaxY >= this.slimePrevMinY) {
+      const px0 = Math.max(0, this.slimePrevMinX);
+      const px1 = Math.min(W - 1, this.slimePrevMaxX);
+      const py0 = Math.max(0, this.slimePrevMinY);
+      const py1 = Math.min(H - 1, this.slimePrevMaxY);
+      for (let gy = py0; gy <= py1; gy++) {
+        const row = gy * W;
+        data.fill(0, (row + px0) * 4, (row + px1 + 1) * 4);
+      }
+    }
 
     const hw = Math.max(1.8, this.slimeW * 0.5);
     const hh = Math.max(1.8, this.slimeH * 0.5);
@@ -3814,6 +3948,14 @@ export class SandEngine {
     const alphaScale = this.slimeActive ? 0.88 : this.slimeDragging ? 0.72 : 0.46;
     const heldCount = this.slimeActive ? this.held.length : 0;
 
+    // Lleno: un brillo interno y después el azul oscuro del cuerpo pasa a verde
+    const full = this.slimeActive && this.getHeldArea() >= this.getHandCapacity(handSize);
+    if (!full) this.slimeFullSince = -1;
+    else if (this.slimeFullSince < 0) this.slimeFullSince = this.slimeTime;
+    const fullFor = full ? this.slimeTime - this.slimeFullSince : 0;
+    const glow = full && fullFor < 0.6 ? Math.sin((fullFor / 0.6) * Math.PI) * 0.75 : 0;
+    const green = full ? Math.max(0, Math.min(1, (fullFor - 0.6) / 0.3)) : 0;
+
     // 1. Dibujar cuerpo gelatinoso azul orientado con la base recta hacia el soporte
     for (let gy = minY; gy <= maxY; gy++) {
       const ry = gy + 0.5 - cy;
@@ -3857,13 +3999,24 @@ export class SandEngine {
           b = 212;
         }
 
+        if (this.slimeActive && (isEdge || (isBottomShade && !isHighlight))) {
+          // Borde y sombra: de azul oscuro a verde
+          r += ((isEdge ? 20 : 40) - r) * green;
+          g += ((isEdge ? 118 : 184) - g) * green;
+          b += ((isEdge ? 52 : 88) - b) * green;
+        }
+        if (!isEdge && glow > 0) {
+          r += (235 - r) * glow;
+          g += (252 - g) * glow;
+          b += (255 - b) * glow;
+        }
+
         const p = (row + gx) * 4;
         const a = isEdge ? Math.min(0.95, alphaScale + 0.08) : alphaScale;
-        const inv = 1 - a;
-        data[p] = clampByte(data[p] * inv + r * a);
-        data[p + 1] = clampByte(data[p + 1] * inv + g * a);
-        data[p + 2] = clampByte(data[p + 2] * inv + b * a);
-        data[p + 3] = 255;
+        data[p] = r;
+        data[p + 1] = g;
+        data[p + 2] = b;
+        data[p + 3] = clampByte(a * 255);
       }
     }
 
@@ -3929,25 +4082,79 @@ export class SandEngine {
       data[p + 3] = 255;
     }
 
+    let dirtyMinX = minX;
+    let dirtyMaxX = maxX;
+    let dirtyMinY = minY;
+    let dirtyMaxY = maxY;
+
     // 4. Taladro cónico giratorio estilo Big Daddy cuando está minando un bloque
     if (this.slimeActive && this.slimeMiningNow && this.slimeMineKey !== null) {
       const mineTile = this.terrain.get(this.slimeMineKey);
-      if (mineTile) this.renderSlimeDrill(cx, cy, hw, hh, mineTile);
+      if (mineTile) {
+        const db = this.renderSlimeDrill(data, cx, cy, hw, hh, mineTile);
+        if (db) {
+          if (db.minX < dirtyMinX) dirtyMinX = db.minX;
+          if (db.maxX > dirtyMaxX) dirtyMaxX = db.maxX;
+          if (db.minY < dirtyMinY) dirtyMinY = db.minY;
+          if (db.maxY > dirtyMaxY) dirtyMaxY = db.maxY;
+        }
+      }
     }
+
+    // El cuerpo se aplasta contra el terreno: no asoma al otro lado aunque se estire. Ante los muros pasa por delante
+    if (this.slimeActive) {
+      for (let gy = Math.max(0, dirtyMinY); gy <= Math.min(H - 1, dirtyMaxY); gy++) {
+        for (let gx = Math.max(0, dirtyMinX); gx <= Math.min(W - 1, dirtyMaxX); gx++) {
+          const i = gy * W + gx;
+          if (data[i * 4 + 3] === 0) continue;
+          const dx = gx + 0.5 - this.slimeX;
+          const dy = gy + 0.5 - this.slimeY;
+          const steps = Math.ceil(Math.hypot(dx, dy) / 0.4);
+          for (let n = 1; n <= steps; n++) {
+            const x = Math.floor(this.slimeX + (dx * n) / steps);
+            const y = Math.floor(this.slimeY + (dy * n) / steps);
+            const c = y * W + x;
+            if (this.terrainMask[c] !== 0) {
+              data[i * 4 + 3] = 0;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    this.slimePrevMinX = dirtyMinX;
+    this.slimePrevMaxX = dirtyMaxX;
+    this.slimePrevMinY = dirtyMinY;
+    this.slimePrevMaxY = dirtyMaxY;
+
+    if (dirtyMaxX < dirtyMinX || dirtyMaxY < dirtyMinY) return null;
+    return {
+      x: dirtyMinX,
+      y: dirtyMinY,
+      w: dirtyMaxX - dirtyMinX + 1,
+      h: dirtyMaxY - dirtyMinY + 1,
+    };
   }
 
   /** Dibuja un taladro cónico metálico gris con helicoides giratorios apuntando al bloque minado */
-  private renderSlimeDrill(cx: number, cy: number, hw: number, hh: number, tile: TerrainTile): void {
+  private renderSlimeDrill(
+    data: Uint8Array | Uint8ClampedArray,
+    cx: number,
+    cy: number,
+    hw: number,
+    hh: number,
+    tile: TerrainTile
+  ): { minX: number; maxX: number; minY: number; maxY: number } | null {
     const W = this.width;
     const H = this.height;
-    const data = this.pixels;
 
     const tx = tile.tx + TILE_SIZE * 0.5;
     const ty = tile.ty + TILE_SIZE * 0.5;
     const rawDx = tx - cx;
     const rawDy = ty - cy;
     const dist = Math.hypot(rawDx, rawDy);
-    if (dist < 0.5) return;
+    if (dist < 0.5) return null;
 
     const ux = rawDx / dist;
     const uy = rawDy / dist;
@@ -4064,6 +4271,14 @@ export class SandEngine {
       data[sp + 2] = k === 0 ? 170 : 96;
       data[sp + 3] = 255;
     }
+
+    // Incluir chispas en la caja envolvente del taladro para limpiarlas el próximo fotograma
+    return {
+      minX: Math.max(0, minX - 2),
+      maxX: Math.min(W - 1, maxX + 2),
+      minY: Math.max(0, minY - 2),
+      maxY: Math.min(H - 1, maxY + 2),
+    };
   }
 
   /** Grietas y temblor al picar, pulso del centro a la orilla al recuperar, y esquirlas */
@@ -4115,14 +4330,14 @@ export class SandEngine {
 
   /**
    * Places a fixed 5x5 horizontal conveyor belt block aligned to the universal 5x5 grid.
-   * Replaces any loose material or solid block underneath.
+   * Replaces any loose material or walls underneath.
    */
   placeConveyorTile(rawX: number, rawY: number, dir: -1 | 1): number {
     const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return 0;
 
     const key = `${left},${top}`;
-    this.blockTiles.delete(key);
+    this.wallTiles.delete(key);
     if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     if (this.hoppers.delete(key)) {
@@ -4191,7 +4406,7 @@ export class SandEngine {
         const other = this.hoppers.get(`${hopper.tx + HOPPER_VEC_X[code] * TILE_SIZE},${hopper.ty + HOPPER_VEC_Y[code] * TILE_SIZE}`);
         if (other && this.nextHopper(other) === hopper) open.add(code);
       }
-      const base = hopper.mode === 'solid' ? 1 : hopper.mode === 'liquid' ? 2 : 3;
+      const base = hopper.mode === 'solid' ? 1 : hopper.mode === 'liquid' ? 2 : hopper.mode === 'gas' ? 3 : 4;
 
       for (let ly = 0; ly < TILE_SIZE; ly++) {
         const gy = hopper.ty + ly;
@@ -4204,7 +4419,7 @@ export class SandEngine {
           const edgeY = ly === 0 || ly === last;
           const side = ly === 0 ? 0 : ly === last ? 1 : lx === 0 ? 2 : 3;
           const tube = (!edgeX && !edgeY) || (edgeX !== edgeY && open.has(side));
-          this.hopperMask[idx] = tube ? base : base + 3;
+          this.hopperMask[idx] = tube ? base : base + 4;
           if (!tube) {
             const ix = Math.max(0, Math.min(W - 1, hopper.tx + Math.max(1, Math.min(last - 1, lx))));
             const iy = Math.max(0, Math.min(H - 1, hopper.ty + Math.max(1, Math.min(last - 1, ly))));
@@ -4213,18 +4428,207 @@ export class SandEngine {
         }
       }
     }
+    this.rebuildSieves();
+  }
+
+  private rebuildSieves(): void {
+    if (this.sieveZone.length !== this.size) this.sieveZone = new Int32Array(this.size);
+    else this.sieveZone.fill(0);
+    this.sieveStates = [];
+    for (const tile of this.hoppers.values()) {
+      if (tile.mode !== 'sieve') continue;
+      tile.sieve ??= { sand: 0, water: 0, quartz: 0, pending: [], active: false };
+      const id = this.sieveStates.push(tile.sieve);
+      for (let y = Math.max(0, tile.ty - SIEVE_REACH); y < Math.min(this.height, tile.ty + TILE_SIZE); y++) {
+        for (let x = Math.max(0, tile.tx); x < Math.min(this.width, tile.tx + TILE_SIZE); x++) {
+          this.sieveZone[y * this.width + x] = id;
+        }
+      }
+    }
+  }
+
+  /**
+   * Celdas al alcance del tamiz (malla y 3 bloques encima), de abajo arriba.
+   * Cada columna se corta en el primer obstáculo.
+   */
+  private sieveCells(tile: HopperTile): number[] {
+    const cells: number[] = [];
+    const top = Math.max(0, tile.ty - SIEVE_REACH);
+    const bottom = Math.min(this.height - 1, tile.ty + TILE_SIZE - 2);
+    for (let x = Math.max(0, tile.tx); x < Math.min(this.width, tile.tx + TILE_SIZE); x++) {
+      for (let y = bottom; y >= top; y--) {
+        const i = y * this.width + x;
+        const mask = this.hopperMask[i];
+        if (y >= tile.ty) {
+          if (mask === 4) cells.push(i);
+          continue;
+        }
+        const m = this.mat[i];
+        if (mask !== 0 || m === WALL || m === CONVEYOR || this.rigidMask[i] !== 0 || this.filterMask[i] !== 0) break;
+        cells.push(i);
+      }
+    }
+    return cells.sort((a, b) => b - a);
+  }
+
+  /** Arena + agua: 4 + 1 dan 1 cuarzo y 1 lodo (y 1 oro cada 10 cuarzos). Entrega los productos dentro de la malla */
+  private stepSieves(): void {
+    for (const tile of this.hoppers.values()) {
+      const state = tile.sieve;
+      if (!state) continue;
+      const cells = this.sieveCells(tile);
+
+      if (state.pending.length < 4 && this.tickCount - (tile.lastAbsorb ?? 0) >= SIEVE_ABSORB_TICKS) {
+        const i = cells.find(
+          (c) => (this.mat[c] === SAND && state.sand < 4) || (this.mat[c] === WATER && state.water < 1),
+        );
+        if (i !== undefined) {
+          if (this.mat[i] === SAND) state.sand += 1;
+          else state.water += 1;
+          this.clearCell(i);
+          tile.lastAbsorb = this.tickCount;
+        }
+      }
+
+      // Después de absorber: así el hueco recién abierto sirve de salida aunque la malla esté llena
+      if (state.pending.length > 0) {
+        const i = cells.find(
+          (c) => Math.floor(c / this.width) >= tile.ty && this.mat[c] === EMPTY && this.rigidMask[c] === 0,
+        );
+        if (i !== undefined) {
+          this.setSieveProduct(i, state.pending.shift()!, i % this.width, Math.floor(i / this.width));
+        }
+      }
+
+      if (state.sand >= 4 && state.water >= 1) {
+        state.sand -= 4;
+        state.water -= 1;
+        state.pending.push(QUARTZ, MUD);
+        state.quartz += 1;
+        if (state.quartz % 10 === 0) state.pending.push(GOLD);
+      }
+    }
+  }
+
+  private clearCell(i: number): void {
+    this.addCount(this.mat[i], -1);
+    this.mat[i] = EMPTY;
+    this.vx[i] = 0;
+    this.vy[i] = 0;
+    this.remX[i] = 0;
+    this.remY[i] = 0;
+    this.fireLife[i] = 0;
+  }
+
+  private setSieveProduct(i: number, material: PaintableMat, x: number, y: number): void {
+    const c = this.sampleColor(material, x, y);
+    this.addCount(material, 1);
+    this.mat[i] = material;
+    this.colR[i] = c.r;
+    this.colG[i] = c.g;
+    this.colB[i] = c.b;
+    this.vx[i] = 0;
+    this.vy[i] = 0;
+    this.remX[i] = 0;
+    this.remY[i] = 0;
+    this.fireLife[i] = 0;
+    this.updated[i] = this.tickStamp;
+  }
+
+  /** Vuelo de un líquido lanzado por el tamiz; devuelve false cuando deja de subir */
+  private riseFromSieve(x: number, y: number, i: number): boolean {
+    if (this.waterDir[i] !== SIEVE_LAUNCHED) return false;
+    const [dx, dy] = this.gridDown();
+    let lateral = Math.random() < Math.abs(this.vx[i]) * 0.35 ? Math.sign(this.vx[i]) : 0;
+    let cur = i;
+    let cx = x;
+    let cy = y;
+    for (let k = Math.round(-this.vy[i]); k > 0; k--) {
+      const next = this.tryMoveFluid(cur, cx - dx + dy * lateral, cy - dy - dx * lateral);
+      lateral = 0;
+      if (next < 0) break;
+      cur = next;
+      cx = cur % this.width;
+      cy = Math.floor(cur / this.width);
+    }
+    this.vy[cur] += SIEVE_RISE_GRAVITY;
+    if (cur === i || this.vy[cur] > -0.5) {
+      this.waterDir[cur] = 0;
+      this.vy[cur] = 0;
+    }
+    return cur !== i;
+  }
+
+  /** Lo que el tamiz deja pasar se cuela hacia abajo entre lo que está agitando */
+  private passThroughSieve(x: number, y: number, i: number): boolean {
+    const m = this.mat[i];
+    if (this.sieveZone[i] === 0 || !passesSieve(m) || m === STEAM || m === GAS) return false;
+    const [dx, dy] = this.gridDown();
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || nx >= this.width || ny < 0 || ny >= this.height) return false;
+    const j = ny * this.width + nx;
+    if (!isHopperCargo(this.mat[j], 'sieve')) return false;
+    this.vx[i] = 0;
+    this.vy[i] = 0;
+    if (Math.random() < 0.35) this.swapThroughMesh(i, j);
+    return true;
+  }
+
+  /** Intercambio que permite al material retenido por el tamiz salir de la malla hacia arriba */
+  private swapThroughMesh(i: number, j: number): void {
+    if (!this.canSwapMove(i, j)) return;
+    const driving = this.hopperDriving;
+    if (this.sieveZone[j] !== 0) this.hopperDriving = true;
+    this.swapCells(i, j);
+    this.hopperDriving = driving;
+    this.updated[j] = this.tickStamp;
+  }
+
+  /** Los granos pesados se hunden despacio en el lodo; roca, hierro y cobre, también en el ácido */
+  private sinkSlowly(x: number, y: number, i: number): boolean {
+    // Lo que sube lanzado por el tamiz no se hunde
+    if (this.vy[i] < 0) return false;
+    const [dx, dy] = this.gridDown();
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || nx >= this.width || ny < 0 || ny >= this.height) return false;
+    const j = ny * this.width + nx;
+    const m = this.mat[i];
+    const inAcid = this.mat[j] === ACID && (m === ROCK || m === IRON || m === COPPER);
+    if (this.mat[j] !== MUD && !inAcid) return false;
+    this.vx[i] = 0;
+    this.vy[i] = 0;
+    if (Math.random() < (inAcid ? 0.2 : 0.04)) this.swapThroughMesh(i, j);
+    return true;
+  }
+
+  /** Lodo: líquido muy espeso, cae normal pero escurre muy despacio */
+  private stepMud(x: number, y: number, i: number): void {
+    const [dx, dy] = this.gridDown();
+    const nx = x + dx;
+    const ny = y + dy;
+    const falling = nx >= 0 && nx < this.width && ny >= 0 && ny < this.height && this.mat[ny * this.width + nx] === EMPTY;
+    if (falling || (this.tickCount & 3) === 0) this.stepMoltenLiquid(x, y, i, MUD);
   }
 
   private isHopperInwardOpen(inwardIdx: number, mode: HopperMode): boolean {
     const m = this.mat[inwardIdx];
     if (m === EMPTY) return true;
-    if (mode === 'solid') {
-      return m === WATER || m === OIL || m === LAVA || m === ACID || m === STEAM || m === GAS || isMoltenLiquid(m);
+    if (mode === 'solid' || mode === 'sieve') {
+      return m === MUD || m === WATER || m === OIL || m === LAVA || m === ACID || m === STEAM || m === GAS || isMoltenLiquid(m);
     }
     if (mode === 'liquid') {
       return m === STEAM || m === GAS;
     }
     return false;
+  }
+
+  /** Lo retenido por una tolva no se mueve solo, salvo el ácido del tamiz, que se nivela */
+  private isHeldByHopper(m: number, i: number): boolean {
+    const v = this.hopperMask[i];
+    if (v === 0 || !isHopperCargo(m, hopperModeOf(v))) return false;
+    return !(m === ACID && hopperModeOf(v) === 'sieve');
   }
 
   /** El material de una tolva no sale, y solo entra por un borde si hay sitio o fluido desplazable dentro */
@@ -4233,11 +4637,13 @@ export class SandEngine {
     if (m === EMPTY) return false;
     const v = this.hopperMask[from];
     const w = this.hopperMask[to];
-    if (v !== 0 && isHopperCargo(m, hopperModeOf(v)) && w !== v && !(v >= 4 && w === v - 3)) return true;
+    // Dentro de las mallas del tamiz (interior y borde) se mueve libremente
+    if (v !== 0 && w !== 0 && hopperModeOf(v) === 'sieve' && hopperModeOf(w) === 'sieve') return false;
+    if (v !== 0 && isHopperCargo(m, hopperModeOf(v)) && w !== v && !(v >= 5 && w === v - 4)) return true;
     return (
-      w >= 4 &&
+      w >= 5 &&
       v !== w &&
-      v !== w - 3 &&
+      v !== w - 4 &&
       isHopperCargo(m, hopperModeOf(w)) &&
       !this.isHopperInwardOpen(this.hopperInward[to], hopperModeOf(w))
     );
@@ -4268,7 +4674,7 @@ export class SandEngine {
     if (this.hoppers.size === 0) return;
     for (let i = 0; i < this.size; i++) {
       const v = this.hopperMask[i];
-      if (v < 4 || !isHopperCargo(this.mat[i], hopperModeOf(v))) continue;
+      if (v < 5 || !isHopperCargo(this.mat[i], hopperModeOf(v))) continue;
       const to = this.hopperInward[i];
       if (this.mat[to] === EMPTY) {
         this.moveParticle(i, to);
@@ -4304,7 +4710,7 @@ export class SandEngine {
     if (this.mat[dstIdx] !== EMPTY || this.rigidMask[dstIdx] !== 0 || this.isPortalFull(dstIdx)) return false;
     const wall = this.hopperMask[dstIdx];
     if (
-      wall >= 4 &&
+      wall >= 5 &&
       isHopperCargo(moverMat, hopperModeOf(wall)) &&
       !this.isHopperInwardOpen(this.hopperInward[dstIdx], hopperModeOf(wall))
     ) {
@@ -4314,29 +4720,60 @@ export class SandEngine {
     return fm === 0 || (fm & (1 << moverMat)) !== 0;
   }
 
-  private isFixedBlock(idx: number): boolean {
+  private isFixedWall(idx: number): boolean {
     const m = this.mat[idx];
-    return m === BLOCK || m === CONVEYOR;
+    return m === WALL || m === CONVEYOR;
+  }
+
+  /** Bloque rígido que ocupa la celda para `mover`: -1 muro o cinta, id del cuadrante (tolva, tamiz, filtro) o 0 */
+  private blockIdOf(idx: number, mover: number): number {
+    if (this.isFixedWall(idx)) return -1;
+    const filter = this.filterMask[idx];
+    if (this.hopperMask[idx] === 0 && (filter === 0 || (filter & (1 << mover)) !== 0)) return 0;
+    const phaseY = this.height % TILE_SIZE;
+    const col = Math.floor((idx % this.width) / TILE_SIZE);
+    const row = Math.floor((Math.floor(idx / this.width) - phaseY) / TILE_SIZE) + 1;
+    return 1 + col + row * this.width;
   }
 
   /**
-   * True when a 1-cell diagonal step squeezes through a corner where two fixed solid blocks meet.
-   * Only checks `BLOCK` and `CONVEYOR` so particle-particle and rigid-body interactions stay unchanged.
+   * True when a 1-cell diagonal step squeezes through a corner where two rigid blocks meet.
+   * Applies to every material; moving within or into one of those blocks is not a pinch.
    */
-  private isDiagonalWallPinch(srcIdx: number, dstIdx: number): boolean {
-    const diff = dstIdx - srcIdx;
+  private isDiagonalWallPinch(srcIdx: number, dstIdx: number, mover: number = this.mat[srcIdx]): boolean {
     const W = this.width;
-    if (diff === W + 1) {
-      return srcIdx % W < W - 1 && this.isFixedBlock(srcIdx + 1) && this.isFixedBlock(srcIdx + W);
-    }
-    if (diff === W - 1) {
-      return srcIdx % W > 0 && this.isFixedBlock(srcIdx - 1) && this.isFixedBlock(srcIdx + W);
-    }
-    if (diff === 1 - W) {
-      return srcIdx % W < W - 1 && this.isFixedBlock(srcIdx + 1) && this.isFixedBlock(srcIdx - W);
-    }
-    if (diff === -1 - W) {
-      return srcIdx % W > 0 && this.isFixedBlock(srcIdx - 1) && this.isFixedBlock(srcIdx - W);
+    const x = srcIdx % W;
+    const dx = (dstIdx % W) - x;
+    const dy = Math.floor(dstIdx / W) - Math.floor(srcIdx / W);
+    if ((dx !== 1 && dx !== -1) || (dy !== 1 && dy !== -1)) return false;
+    const sideA = srcIdx + dx;
+    const sideB = srcIdx + dy * W;
+    const a = this.blockIdOf(sideA, mover);
+    if (a === 0) return false;
+    const b = this.blockIdOf(sideB, mover);
+    if (b === 0) return false;
+    if (a === -1 && b === -1) return true;
+    if (a === b) return false;
+    const from = this.blockIdOf(srcIdx, mover);
+    const to = this.blockIdOf(dstIdx, mover);
+    return from !== a && from !== b && to !== a && to !== b;
+  }
+
+  /** Recorre un desplazamiento corto en diagonal y corta si cruza una esquina rígida */
+  private crossesCorner(a: number, b: number): boolean {
+    const W = this.width;
+    let x = a % W;
+    let y = Math.floor(a / W);
+    const tx = b % W;
+    const ty = Math.floor(b / W);
+    if (x === tx || y === ty || Math.abs(tx - x) > 3 || Math.abs(ty - y) > 3) return false;
+    let cur = a;
+    while (x !== tx || y !== ty) {
+      x += Math.sign(tx - x);
+      y += Math.sign(ty - y);
+      const next = y * W + x;
+      if (this.isDiagonalWallPinch(cur, next, this.mat[a])) return true;
+      cur = next;
     }
     return false;
   }
@@ -4355,7 +4792,7 @@ export class SandEngine {
     }
     const srcMat = this.mat[srcIdx];
     const dstMat = this.mat[dstIdx];
-    if (srcMat === BLOCK || srcMat === CONVEYOR || dstMat === BLOCK || dstMat === CONVEYOR) {
+    if (srcMat === WALL || srcMat === CONVEYOR || dstMat === WALL || dstMat === CONVEYOR) {
       return false;
     }
     if (this.isDiagonalWallPinch(srcIdx, dstIdx)) {
@@ -4375,7 +4812,7 @@ export class SandEngine {
   /** Enlaza con el siguiente tramo; un bloque ya alimentado conserva su sentido de empuje */
   setHopperOut(left: number, top: number, out: HopperDirection): void {
     const hopper = this.hoppers.get(`${left},${top}`);
-    if (!hopper) return;
+    if (!hopper || hopper.mode === 'sieve') return;
     hopper.out = out;
     const fed = Array.from(this.hoppers.values()).some((other) => this.nextHopper(other) === hopper);
     if (!fed) hopper.dir = out;
@@ -4384,9 +4821,10 @@ export class SandEngine {
 
   /** Tolva a la que entrega `tile`; dos enfrentadas no se conectan */
   private nextHopper(tile: HopperTile): HopperTile | null {
+    if (tile.mode === 'sieve') return null;
     const code = HOPPER_DIR_CODE[tile.out];
     const next = this.hoppers.get(`${tile.tx + HOPPER_VEC_X[code] * TILE_SIZE},${tile.ty + HOPPER_VEC_Y[code] * TILE_SIZE}`);
-    if (!next) return null;
+    if (!next || next.mode === 'sieve') return null;
     const nextCode = HOPPER_DIR_CODE[next.out];
     const facing = HOPPER_VEC_X[code] === -HOPPER_VEC_X[nextCode] && HOPPER_VEC_Y[code] === -HOPPER_VEC_Y[nextCode];
     return facing ? null : next;
@@ -4400,6 +4838,7 @@ export class SandEngine {
         m === EMPTY ||
         m === WATER ||
         m === OIL ||
+        m === MUD ||
         m === GAS ||
         m === LAVA ||
         m === ACID ||
@@ -4450,6 +4889,7 @@ export class SandEngine {
       m !== COMPOST &&
       m !== MIX &&
       m !== WATER &&
+      m !== MUD &&
       m !== OIL
     )
       return false;
@@ -4458,7 +4898,7 @@ export class SandEngine {
 
   /**
    * Places a fixed 5x5 transparent directional hopper overlay aligned to the 5x5 grid.
-   * Replaces solid blocks, conveyors, or filters underneath while preserving loose elements inside.
+   * Replaces walls, conveyors, or filters underneath while preserving loose elements inside.
    */
   placeHopperTile(rawX: number, rawY: number, dir: HopperDirection = 'up', mode: HopperMode = 'solid'): number {
     const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
@@ -4466,7 +4906,8 @@ export class SandEngine {
 
     const key = `${left},${top}`;
     const existing = this.hoppers.get(key);
-    this.blockTiles.delete(key);
+    if (mode === 'sieve') dir = 'up';
+    this.wallTiles.delete(key);
     if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
@@ -4475,7 +4916,7 @@ export class SandEngine {
     }
     this.holes.delete(key);
     this.removePortal(key);
-    this.hoppers.set(key, { tx: left, ty: top, dir, out: dir, mode });
+    this.hoppers.set(key, { tx: left, ty: top, dir, out: dir, mode, sieve: existing?.sieve });
     this.rebuildHopperMask();
 
     let changed = existing && existing.dir === dir && existing.out === dir && existing.mode === mode ? 0 : 1;
@@ -4486,7 +4927,7 @@ export class SandEngine {
         const gx = left + lx;
         if (gx < 0 || gx >= this.width) continue;
         const i = this.idx(gx, gy);
-        if (this.mat[i] === BLOCK || this.mat[i] === CONVEYOR) {
+        if (this.mat[i] === WALL || this.mat[i] === CONVEYOR) {
           this.mat[i] = EMPTY;
           this.vx[i] = 0;
           this.vy[i] = 0;
@@ -4513,7 +4954,7 @@ export class SandEngine {
 
     const key = `${left},${top}`;
     const existing = this.filters.get(key);
-    this.blockTiles.delete(key);
+    this.wallTiles.delete(key);
     if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
@@ -4534,7 +4975,7 @@ export class SandEngine {
         if (gx < 0 || gx >= this.width) continue;
         const i = this.idx(gx, gy);
         const m = this.mat[i];
-        if (m === BLOCK || m === CONVEYOR || (m !== EMPTY && !(filterMats as number[]).includes(m))) {
+        if (m === WALL || m === CONVEYOR || (m !== EMPTY && !(filterMats as number[]).includes(m))) {
           if (isLooseMat(m)) {
             this.addCount(m, -1);
           }
@@ -4550,13 +4991,13 @@ export class SandEngine {
     return changed;
   }
 
-  /** Coloca un AB; sustituye otros bloques pero conserva los elementos sueltos */
+  /** Coloca un agujero blanco; sustituye otros bloques pero conserva los elementos sueltos */
   placeHoleTile(rawX: number, rawY: number, mat: PaintableMat | null): void {
     const { left, top } = SandEngine.getTileOrigin(rawX, rawY, this.height);
     if (left + TILE_SIZE <= 0 || left >= this.width || top + TILE_SIZE <= 0 || top >= this.height) return;
 
     const key = `${left},${top}`;
-    if (this.blockTiles.has(key) || this.conveyors.has(key)) {
+    if (this.wallTiles.has(key) || this.conveyors.has(key)) {
       this.eraseTileAt(left, top);
     }
     if (this.hoppers.delete(key)) {
@@ -4601,7 +5042,7 @@ export class SandEngine {
 
     const key = `${left},${top}`;
     if (this.findPortal(key)) return;
-    if (this.blockTiles.has(key) || this.conveyors.has(key)) {
+    if (this.wallTiles.has(key) || this.conveyors.has(key)) {
       this.eraseTileAt(left, top);
     }
     if (this.hoppers.delete(key)) {
@@ -4660,7 +5101,7 @@ export class SandEngine {
     for (let i = 0; i < this.size; i++) {
       const exit = this.portalMask[i] - 1;
       const m = this.mat[i];
-      if (exit < 0 || m === EMPTY || m === BLOCK || m === CONVEYOR || this.mat[exit] !== EMPTY || this.rigidMask[exit] !== 0) continue;
+      if (exit < 0 || m === EMPTY || m === WALL || m === CONVEYOR || this.mat[exit] !== EMPTY || this.rigidMask[exit] !== 0) continue;
       this.moveParticle(i, exit);
     }
   }
@@ -4724,10 +5165,150 @@ export class SandEngine {
   }
 
   /**
-   * Removes an entire 5x5 solid block, conveyor belt, hopper, or filter tile cleanly.
+   * Removes an entire 5x5 walls, conveyor belt, hopper, or filter tile cleanly.
    */
+  private forgeAt(left: number, top: number): Forge | null {
+    for (const f of this.forges.values()) {
+      if (left >= f.tx && left < f.tx + FORGE_SIZE && top >= f.ty - TILE_SIZE && top <= f.ty) return f;
+    }
+    return null;
+  }
+
+  private fillForge(f: Forge, mat: number): void {
+    for (let y = Math.max(0, f.ty - TILE_SIZE); y < Math.min(this.height, f.ty + TILE_SIZE); y++) {
+      for (let x = Math.max(0, f.tx); x < Math.min(this.width, f.tx + FORGE_SIZE); x++) {
+        const i = this.idx(x, y);
+        this.mat[i] = mat;
+        this.vx[i] = 0;
+        this.vy[i] = 0;
+        this.remX[i] = 0;
+        this.remY[i] = 0;
+        this.fireLife[i] = 0;
+      }
+    }
+  }
+
+  /** Suelta metal líquido sobre el sitio de la forja y, si no cabe, alrededor */
+  spillForge(f: Forge, count = f.count): void {
+    const mat = FORGE_METALS[f.metal].molten;
+    const top = f.ty - TILE_SIZE;
+    for (let r = 0; r <= FORGE_SIZE && count > 0; r++) {
+      for (let y = top + FORGE_SIZE - 1 + r; y >= top - r && count > 0; y--) {
+        for (let x = f.tx - r; x < f.tx + FORGE_SIZE + r && count > 0; x++) {
+          if (this.paintMaterialSquare(mat, x, y, 1)) count--;
+        }
+      }
+    }
+  }
+
+  /** Quita la forja sin soltar todavía su contenido */
+  private detachForge(f: Forge): void {
+    this.forges.delete(`${f.tx},${f.ty}`);
+    this.fillForge(f, EMPTY);
+  }
+
+  /** Retira la forja que ocupa el cuadrante, si hay; quien llama debe soltar su metal */
+  detachForgeAt(left: number, top: number): Forge | null {
+    const forge = this.forgeAt(left, top);
+    if (forge) this.detachForge(forge);
+    return forge;
+  }
+
+  /** Cuadrante inferior izquierdo de la forja que se colocaría en ese punto */
+  forgeOrigin(rawX: number, rawY: number): { left: number; top: number } {
+    const origin = SandEngine.getTileOrigin(rawX, rawY, this.height);
+    const left = Math.max(0, Math.min(origin.left, Math.floor((this.width - FORGE_SIZE) / TILE_SIZE) * TILE_SIZE));
+    let top = origin.top;
+    while (top - TILE_SIZE < 0) top += TILE_SIZE;
+    return { left, top };
+  }
+
+  placeForge(rawX: number, rawY: number, dir: HopperDirection, shape: ForgeShape, metal: ForgeMetal): boolean {
+    const { left, top } = this.forgeOrigin(rawX, rawY);
+    const key = `${left},${top}`;
+    const tiles = [0, TILE_SIZE].flatMap((dx) => [0, -TILE_SIZE].map((dy) => [left + dx, top + dy] as const));
+    if (tiles.some(([x, y]) => this.hasLooseParticlesInTile(x, y))) return false;
+    const { w, h } = FORGE_SHAPES[shape];
+    const same = this.forges.get(key);
+    const kept = same && same.metal === metal ? Math.min(same.count, w * h) : 0;
+    const old = new Set(tiles.map(([x, y]) => this.forgeAt(x, y)).filter((f): f is Forge => f !== null));
+    for (const f of old) this.detachForge(f);
+    for (const [x, y] of tiles) {
+      this.eraseTileAt(x, y);
+      if (this.terrain.delete(`${x},${y}`)) this.terrainVersion += 1;
+      this.lasers.delete(`${x},${y}`);
+    }
+    const forge: Forge = { tx: left, ty: top, dir, shape, metal, count: kept, wait: 0, busy: false };
+    this.forges.set(key, forge);
+    this.fillForge(forge, WALL);
+    for (const f of old) this.spillForge(f, f === same ? f.count - kept : f.count);
+    return true;
+  }
+
+  setForgeDir(rawX: number, rawY: number, dir: HopperDirection): void {
+    const { left, top } = this.forgeOrigin(rawX, rawY);
+    const forge = this.forges.get(`${left},${top}`);
+    if (forge) forge.dir = dir;
+  }
+
+  /** Una partícula por segundo entra por cualquier píxel de la cara opuesta a la flecha */
+  private stepForges(): void {
+    for (const f of this.forges.values()) {
+      const { w, h } = FORGE_SHAPES[f.shape];
+      const [dx, dy] = FORGE_VEC[f.dir];
+      const cx = f.tx + TILE_SIZE;
+      const cy = f.ty;
+      if (f.wait > 0) f.wait--;
+
+      if (f.count < w * h) {
+        if (f.wait > 0) continue;
+        const sources: number[] = [];
+        for (let side = -TILE_SIZE; side < TILE_SIZE; side++) {
+          const x = dx === 0 ? cx + side : cx + (dx > 0 ? -TILE_SIZE - 1 : TILE_SIZE);
+          const y = dy === 0 ? cy + side : cy + (dy > 0 ? -TILE_SIZE - 1 : TILE_SIZE);
+          if (x < 0 || x >= this.width || y < 0 || y >= this.height) continue;
+          if (this.mat[this.idx(x, y)] === FORGE_METALS[f.metal].molten) sources.push(this.idx(x, y));
+        }
+        f.busy = sources.length > 0;
+        if (f.busy) {
+          const source = sources[Math.floor(Math.random() * sources.length)];
+          this.addCount(this.mat[source], -1);
+          this.mat[source] = EMPTY;
+          f.count++;
+          f.wait = 60;
+        }
+        continue;
+      }
+
+      f.busy = f.wait > 0;
+      if (f.wait > 0) continue;
+      const reach = TILE_SIZE + (dx !== 0 ? w : h) / 2;
+      const ox = cx + dx * reach;
+      const oy = cy + dy * reach;
+      const x0 = Math.round(ox - w / 2);
+      const y0 = Math.round(oy - h / 2);
+      if (x0 < 0 || y0 < 0 || x0 + w > this.width || y0 + h > this.height) continue;
+      let free = !this.rigidObjects.some(
+        (o) => Math.abs(o.x - ox) < (o.w + w) / 2 && Math.abs(o.y - oy) < (o.h + h) / 2
+      );
+      for (let y = y0; y < y0 + h && free; y++) {
+        for (let x = x0; x < x0 + w && free; x++) free = this.mat[this.idx(x, y)] === EMPTY;
+      }
+      if (!free) continue;
+      const obj = this.spawnRigidObject(ox - 0.5, oy - 0.5, w, h);
+      [obj.r, obj.g, obj.b] = FILTER_SIEVE_COLOR[FORGE_METALS[f.metal].solid];
+      f.count = 0;
+    }
+  }
+
   private eraseTileAt(tx: number, ty: number): number {
     const key = `${tx},${ty}`;
+    const forge = this.forgeAt(tx, ty);
+    if (forge) {
+      this.detachForge(forge);
+      this.spillForge(forge);
+      return 1;
+    }
     const hadHole = this.holes.delete(key);
     const hadPortal = this.removePortal(key);
     const hadHopper = this.hoppers.delete(key);
@@ -4738,7 +5319,7 @@ export class SandEngine {
     if (hadFilter) {
       this.rebuildFilterMask();
     }
-    this.blockTiles.delete(key);
+    this.wallTiles.delete(key);
     if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
@@ -4753,7 +5334,7 @@ export class SandEngine {
         const i = this.idx(gx, gy);
         const m = this.mat[i];
         // Sin "Elementos" marcado, lo suelto dentro del bloque se conserva
-        if (m === EMPTY || (!this.eraseTargets.elements && m !== BLOCK && m !== CONVEYOR)) continue;
+        if (m === EMPTY || (!this.eraseTargets.elements && m !== WALL && m !== CONVEYOR)) continue;
         if (isLooseMat(m)) {
           this.addCount(m, -1);
         }
@@ -4780,7 +5361,7 @@ export class SandEngine {
     for (let gy = minY; gy <= maxY; gy++) {
       for (let gx = minX; gx <= maxX; gx++) {
         const m = this.mat[this.idx(gx, gy)];
-        if (m !== EMPTY && m !== BLOCK && m !== CONVEYOR) {
+        if (m !== EMPTY && m !== WALL && m !== CONVEYOR) {
           return true;
         }
       }
@@ -4799,8 +5380,8 @@ export class SandEngine {
     if (terrain) {
       return { kind: 'terrain', tx: left, ty: top, mat: terrain.mat, hp: terrain.hp };
     }
-    if (this.blockTiles.has(key)) {
-      return { kind: 'block', tx: left, ty: top };
+    if (this.wallTiles.has(key)) {
+      return { kind: 'wall', tx: left, ty: top };
     }
     const conveyor = this.conveyors.get(key);
     if (conveyor) {
@@ -4832,7 +5413,7 @@ export class SandEngine {
     return { kind: 'empty', tx: left, ty: top };
   }
 
-  /** Elimina cualquier bloque fijo del cuadrante 5×5 conservando las partículas sueltas */
+  /** Elimina cualquier muro del cuadrante 5×5 conservando las partículas sueltas */
   clearFixedTilePreserveElements(tx: number, ty: number): void {
     const key = `${tx},${ty}`;
     const hadHole = this.holes.delete(key);
@@ -4846,7 +5427,7 @@ export class SandEngine {
     if (this.filters.delete(key)) {
       this.rebuildFilterMask();
     }
-    this.blockTiles.delete(key);
+    this.wallTiles.delete(key);
     if (this.terrain.delete(key)) this.terrainVersion += 1;
     this.lasers.delete(key);
     this.conveyors.delete(key);
@@ -4859,7 +5440,7 @@ export class SandEngine {
         if (gx < 0 || gx >= this.width) continue;
         const i = this.idx(gx, gy);
         const m = this.mat[i];
-        if (m === BLOCK || m === CONVEYOR) {
+        if (m === WALL || m === CONVEYOR) {
           this.mat[i] = EMPTY;
           this.vx[i] = 0;
           this.vy[i] = 0;
@@ -4879,8 +5460,8 @@ export class SandEngine {
       this.clearFixedTilePreserveElements(snap.tx, snap.ty);
       return;
     }
-    if (snap.kind === 'block') {
-      this.placeBlockTile(snap.tx, snap.ty);
+    if (snap.kind === 'wall') {
+      this.placeWallTile(snap.tx, snap.ty);
       return;
     }
     if (snap.kind === 'terrain') {
@@ -4971,7 +5552,14 @@ export class SandEngine {
 
         let fixed: EncodedFixedTile | undefined;
         const laser = this.lasers.get(key);
-        if (laser) {
+        const forge = this.forgeAt(left, top);
+        if (forge) {
+          // Los objetos de varios cuadrantes se describen en el inferior izquierdo
+          fixed =
+            forge.tx === left && forge.ty === top
+              ? { kind: 'forge', dir: forge.dir, shape: forge.shape, mat: FORGE_METALS[forge.metal].molten, count: forge.count }
+              : { kind: 'occupied' };
+        } else if (laser) {
           fixed = {
             kind: 'laser',
             on: laser.on,
@@ -4981,8 +5569,8 @@ export class SandEngine {
           const terrain = this.terrain.get(key);
           if (terrain) {
             fixed = { kind: 'terrain', mat: terrain.mat };
-          } else if (this.blockTiles.has(key)) {
-            fixed = { kind: 'block' };
+          } else if (this.wallTiles.has(key)) {
+            fixed = { kind: 'wall' };
           } else {
             const conveyor = this.conveyors.get(key);
             if (conveyor) {
@@ -5022,7 +5610,7 @@ export class SandEngine {
 
         // Contar partículas sueltas dentro del cuadrante 5×5
         const isSolidFixed =
-          fixed?.kind === 'block' || fixed?.kind === 'terrain' || fixed?.kind === 'laser';
+          fixed?.kind === 'wall' || fixed?.kind === 'terrain' || fixed?.kind === 'laser' || !!forge;
         let fullMat: PaintableMat | undefined;
         let loose: LooseCount[] | undefined;
 
@@ -5068,6 +5656,9 @@ export class SandEngine {
 
     return {
       version: 1,
+      slime: this.slimeActive
+        ? { x: Math.round(this.slimeX), y: Math.round(this.height - this.slimeY) }
+        : undefined,
       cols,
       rows,
       gravityAngle: this.gravityAngle,
@@ -5084,7 +5675,7 @@ export class SandEngine {
 
     const portalGroups = new Map<number, PortalPair>();
 
-    // Pasada 1: bloques fijos (la vida del terreno siempre inicia al máximo)
+    // Pasada 1: muros (la vida del terreno siempre inicia al máximo)
     for (const tile of data.tiles) {
       if (!tile.fixed) continue;
       const left = tile.col * TILE_SIZE;
@@ -5094,8 +5685,8 @@ export class SandEngine {
       }
 
       const f = tile.fixed;
-      if (f.kind === 'block') {
-        this.placeBlockTile(left, top);
+      if (f.kind === 'wall') {
+        this.placeWallTile(left, top);
       } else if (f.kind === 'terrain') {
         this.placeTerrainTile(left, top, f.mat);
       } else if (f.kind === 'laser') {
@@ -5117,6 +5708,12 @@ export class SandEngine {
         }
       } else if (f.kind === 'hole') {
         this.placeHoleTile(left, top, f.mat);
+      } else if (f.kind === 'forge') {
+        const metal = (Object.keys(FORGE_METALS) as ForgeMetal[]).find((m) => FORGE_METALS[m].molten === f.mat);
+        if (metal && this.placeForge(left, top, f.dir, f.shape, metal)) {
+          const forge = this.forges.get(`${left},${top}`);
+          if (forge) forge.count = Math.min(f.count, FORGE_SHAPES[f.shape].w * FORGE_SHAPES[f.shape].h);
+        }
       } else if (f.kind === 'portal') {
         let pair = portalGroups.get(f.pairId);
         if (!pair) {
@@ -5126,6 +5723,8 @@ export class SandEngine {
         pair[f.side] = { tx: left, ty: top };
       }
     }
+
+    if (data.slime) this.placeImportedSlime(data.slime);
 
     // Reconstruir parejas de portales en orden de pairId
     const sortedPairIds = Array.from(portalGroups.keys()).sort((a, b) => a - b);
@@ -5182,6 +5781,11 @@ export class SandEngine {
     }
   }
 
+  private placeImportedSlime(slime: { x: number; y: number }): void {
+    this.setSlimeActive(true);
+    this.setSlimePosition(slime.x, this.height - slime.y);
+  }
+
   eraseSquare(left: number, top: number, size: number): number {
     const s = Math.max(1, Math.round(size));
     const minX = Math.max(0, left);
@@ -5192,22 +5796,29 @@ export class SandEngine {
 
     let removed = 0;
     if (this.rigidObjects.length > 0) {
-      if (this.eraseTargets.blocks || this.eraseTargets.elements) {
+      if (this.eraseTargets.walls || this.eraseTargets.elements) {
         removed += this.eraseRigidInRect(minX, minY, maxX + 1, maxY + 1);
       }
       // Despertar objetos dormidos cercanos por si se borró su soporte
       this.wakeRigidsInRect(minX - 6, minY - 6, maxX + 7, maxY + 7);
     }
+    const doomed = this.eraseTargets.walls
+      ? Array.from(this.forges.values()).filter(
+          (f) => f.tx <= maxX && f.tx + FORGE_SIZE > minX && f.ty - TILE_SIZE <= maxY && f.ty + TILE_SIZE > minY
+        )
+      : [];
+    for (const f of doomed) this.detachForge(f);
+    removed += doomed.length;
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const i = this.idx(x, y);
         const m = this.mat[i];
-        if (this.eraseTargets.blocks) {
+        if (this.eraseTargets.walls) {
           // Tocar cualquier píxel de un bloque 5x5 lo borra entero
           const tile = SandEngine.getTileOrigin(x, y, this.height);
           const key = `${tile.left},${tile.top}`;
           if (
-            m === BLOCK ||
+            m === WALL ||
             m === CONVEYOR ||
             this.hopperMask[i] !== 0 ||
             this.filterMask[i] !== 0 ||
@@ -5218,7 +5829,7 @@ export class SandEngine {
           }
         }
         const m2 = this.mat[i];
-        if (!this.eraseTargets.elements || m2 === EMPTY || m2 === BLOCK || m2 === CONVEYOR) continue;
+        if (!this.eraseTargets.elements || m2 === EMPTY || m2 === WALL || m2 === CONVEYOR) continue;
 
         this.addCount(m2, -1);
         this.mat[i] = EMPTY;
@@ -5230,6 +5841,7 @@ export class SandEngine {
         removed += 1;
       }
     }
+    for (const f of doomed) this.spillForge(f);
     return removed;
   }
 
@@ -5247,7 +5859,7 @@ export class SandEngine {
   }
 
   /**
-   * Square Hand Tool: scoops loose elements (sand, water, snow), ignoring solid blocks.
+   * Square Hand Tool: scoops loose elements (sand, water, snow), ignoring walls.
    */
   scoopSquare(cx: number, cy: number, size: number): number {
     const s = Math.max(1, Math.round(size));
@@ -5257,6 +5869,9 @@ export class SandEngine {
     let minY = Math.max(0, top);
     let maxY = Math.min(this.height - 1, top + s - 1);
     if (minX > maxX || minY > maxY) return 0;
+
+    // Volver a recoger detiene la descarga del slime
+    this.slimeReleasing = false;
 
     // Con el slime activo, la mano por sí sola no atrapa ni teletransporta nada:
     // solo se recogen las partículas/objetos que coinciden con el área del slime dentro del cuadrado.
@@ -5546,12 +6161,149 @@ export class SandEngine {
     }
   }
 
+  /** Recuadro del cuerpo del slime: por aquí salen las partículas que lleva */
+  private getSlimeBox(): { left: number; top: number; w: number; h: number } {
+    const w = Math.round(this.slimeW);
+    const h = Math.round(this.slimeH);
+    return { left: Math.round(this.slimeX - w / 2), top: Math.round(this.slimeY - h / 2), w, h };
+  }
+
+  /** Solo se puede soltar en aire o dentro de una tolva */
+  private blocksRelease(i: number): boolean {
+    const hopper = this.hopperMask[i];
+    return (
+      this.terrainMask[i] !== 0 ||
+      this.isFixedWall(i) ||
+      this.rigidMask[i] !== 0 ||
+      this.filterMask[i] !== 0 ||
+      this.portalMask[i] > 0 ||
+      this.sinkMask[i] > 0 ||
+      (hopper !== 0 && hopperModeOf(hopper) === 'sieve')
+    );
+  }
+
+  /**
+   * Suelta lo que esté sobre espacio libre; lo que caiga sobre un bloque sigue dentro del slime
+   * hasta que este se mueva. `ox`/`oy` son la posición de cada partícula en el recuadro (-1..1).
+   */
+  private releaseFromSlime(): number {
+    this.ensureTerrainMask();
+    const W = this.width;
+    const H = this.height;
+    const { left, top, w, h } = this.getSlimeBox();
+    let released = 0;
+
+    const keptRigids: typeof this.heldRigids = [];
+    for (const hr of this.heldRigids) {
+      const obj = this.rigidObjects.find((o) => o.id === hr.id);
+      if (!obj) continue;
+      obj.x = Math.max(obj.w * 0.5, Math.min(W - obj.w * 0.5, this.slimeX));
+      obj.y = Math.max(obj.h * 0.5, Math.min(H - obj.h * 0.5, this.slimeY));
+      let free = true;
+      for (let y = Math.floor(obj.y - obj.h / 2); free && y < obj.y + obj.h / 2; y++) {
+        for (let x = Math.floor(obj.x - obj.w / 2); free && x < obj.x + obj.w / 2; x++) {
+          if (x >= 0 && x < W && y >= 0 && y < H) free = !this.blocksRelease(y * W + x);
+        }
+      }
+      if (!free) {
+        keptRigids.push(hr);
+        continue;
+      }
+      obj.held = false;
+      obj.sleeping = false;
+      obj.sleepTimer = 0;
+      obj.vx = 0;
+      obj.vy = 0;
+      obj.omega = 0;
+      released += 1;
+    }
+    if (keptRigids.length !== this.heldRigids.length) {
+      this.heldRigids = keptRigids;
+      this.rigidMaskDirty = true;
+      this.rigidForceFullDisplace = true;
+      this.rebuildRigidMask();
+      this.displaceParticlesFromRigid(false);
+    }
+
+    // Celdas del recuadro conectadas con el centro sin cruzar terreno
+    const inBox: number[] = [];
+    const seen = new Set<number>();
+    const visit = (x: number, y: number) => {
+      if (x < Math.max(0, left) || x >= Math.min(W, left + w) || y < Math.max(0, top) || y >= Math.min(H, top + h)) return;
+      const i = y * W + x;
+      if (seen.has(i) || this.terrainMask[i] !== 0) return;
+      seen.add(i);
+      inBox.push(i);
+    };
+    visit(Math.floor(this.slimeX), Math.floor(this.slimeY));
+    for (let n = 0; n < inBox.length; n++) {
+      const x = inBox[n] % W;
+      const y = Math.floor(inBox[n] / W);
+      visit(x - 1, y);
+      visit(x + 1, y);
+      visit(x, y - 1);
+      visit(x, y + 1);
+    }
+
+    this.held = this.held.filter((g) => {
+      const tx = left + Math.min(w - 1, Math.floor(((g.ox + 1) / 2) * w));
+      const ty = top + Math.min(h - 1, Math.floor(((g.oy + 1) / 2) * h));
+      if (tx < 0 || tx >= W || ty < 0 || ty >= H) return true;
+      let target = ty * W + tx;
+      if (!seen.has(target) || this.blocksRelease(target)) return true;
+      if (!this.canEnterEmpty(g.mat, target)) {
+        let bestDist = Infinity;
+        target = -1;
+        for (const i of inBox) {
+          const dist = ((i % W) - tx) ** 2 + (Math.floor(i / W) - ty) ** 2;
+          if (dist < bestDist && !this.blocksRelease(i) && this.canEnterEmpty(g.mat, i)) {
+            target = i;
+            bestDist = dist;
+          }
+        }
+        if (target < 0) return true;
+      }
+      // Sin impulso: así no atraviesa los bloques cercanos
+      this.placeHeld(g, target, (Math.random() - 0.5) * 0.3, Math.random() * 0.2);
+      released += 1;
+      return false;
+    });
+
+    if (this.getHeldCount() === 0) this.slimeReleasing = false;
+    return released;
+  }
+
+  private placeHeld(g: SandEngine['held'][number], i: number, vx: number, vy: number): void {
+    this.mat[i] = g.mat;
+    this.colR[i] = g.r;
+    this.colG[i] = g.g;
+    this.colB[i] = g.b;
+    this.vx[i] = vx;
+    this.vy[i] = vy;
+    this.remX[i] = 0;
+    this.remY[i] = 0;
+    this.fireLife[i] = 0;
+    if (g.mat === WATER || g.mat === OIL || g.mat === LAVA || g.mat === STEAM) {
+      this.waterDir[i] = Math.random() < 0.5 ? -1 : 1;
+    }
+    this.addCount(g.mat, 1);
+  }
+
   dropHeld(cx: number, cy: number, releaseVx: number, releaseVy: number, size: number): number {
+    if (this.slimeActive) {
+      // Con el slime activo todo sale de su recuadro, no del cursor
+      for (const g of this.held) {
+        g.ox = Math.random() * 2 - 1;
+        g.oy = Math.random() * 2 - 1;
+      }
+      this.slimeReleasing = true;
+      return this.releaseFromSlime();
+    }
+
     const s = Math.max(1, Math.round(size));
     const { left, top } = SandEngine.getSquareOrigin(cx, cy, s);
-    // Con el slime activo, las partículas/objetos salen del propio slime para no atravesar terreno
-    const centerX = this.slimeActive ? this.slimeX : left + (s - 1) / 2;
-    const centerY = this.slimeActive ? this.slimeY : top + (s - 1) / 2;
+    const centerX = left + (s - 1) / 2;
+    const centerY = top + (s - 1) / 2;
     const gx = this.gravX;
     const gy = this.gravY;
 
@@ -5589,11 +6341,13 @@ export class SandEngine {
     const baseVy = Math.max(-2.6, Math.min(2.8, releaseVy * 0.06 + gy * 0.35));
 
     let dropped = 0;
+    const kept: typeof this.held = [];
     for (let k = 0; k < count; k++) {
       const g = this.held[k];
       const tx = Math.max(0, Math.min(this.width - 1, Math.round(centerX + g.ox)));
       const ty = Math.max(0, Math.min(this.height - 1, Math.round(centerY + g.oy)));
       const targetIdx = this.findNearestEmpty(tx, ty, g.mat);
+      if (targetIdx === -1) kept.push(g);
       if (targetIdx !== -1) {
         this.mat[targetIdx] = g.mat;
         this.colR[targetIdx] = g.r;
@@ -5637,7 +6391,8 @@ export class SandEngine {
       }
     }
 
-    this.held = [];
+    // Lo que no cabe se queda en la mano
+    this.held = kept;
     return dropped + droppedRigids;
   }
 
@@ -5682,11 +6437,12 @@ export class SandEngine {
   }
 
   private swapCells(a: number, b: number): void {
+    if (this.mat[a] !== EMPTY ? this.crossesCorner(a, b) : this.crossesCorner(b, a)) return;
     if (!this.hopperDriving && this.hoppers.size > 0 && (this.hopperBlocks(a, b) || this.hopperBlocks(b, a))) return;
     // Una entrada con la salida ocupada se comporta como si estuviera llena
     if (this.mat[a] !== EMPTY && this.mat[b] === EMPTY && this.isPortalFull(b)) return;
     if (this.mat[b] !== EMPTY && this.mat[a] === EMPTY && this.isPortalFull(a)) return;
-    // Lo que entra en un AN no puede salir
+    // Lo que entra en un agujero negro no puede salir
     if (this.sinkMask[a] !== this.sinkMask[b]) {
       const inside = this.sinkMask[a] ? a : b;
       if (this.mat[inside] !== EMPTY) return;
@@ -5824,7 +6580,7 @@ export class SandEngine {
         } else {
           const upMat = this.mat[upIdx];
           let slipped = false;
-          if (upMat !== BLOCK && upMat !== CONVEYOR) {
+          if (upMat !== WALL && upMat !== CONVEYOR) {
             const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
             const diagRow = targetY * W;
             for (let s = 0; s < 2; s++) {
@@ -5846,14 +6602,14 @@ export class SandEngine {
               }
             }
           }
-          if (!slipped && this.vy[ci] < -0.55 && upMat !== BLOCK && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[upIdx] === 0 && targetY > 0) {
+          if (!slipped && this.vy[ci] < -0.55 && upMat !== WALL && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[upIdx] === 0 && targetY > 0) {
             const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
             const pushY = targetY - 1;
             const pushXs = [cx + pref, cx - pref, cx];
             for (let p = 0; p < 3; p++) {
               const px = pushXs[p];
               if (px < 0 || px >= W) continue;
-              if (px !== cx && (this.mat[targetY * W + px] === BLOCK || this.mat[targetY * W + px] === CONVEYOR)) continue;
+              if (px !== cx && (this.mat[targetY * W + px] === WALL || this.mat[targetY * W + px] === CONVEYOR)) continue;
               const pushIdx = pushY * W + px;
               if (this.hopperMask[pushIdx] === 0 && this.mat[pushIdx] === EMPTY && this.canEnterEmpty(upMat, pushIdx)) {
                 this.swapCells(upIdx, pushIdx);
@@ -6006,7 +6762,7 @@ export class SandEngine {
           } else {
             const upMat = this.mat[uIdx];
             let slipped = false;
-            if (upMat !== BLOCK && upMat !== CONVEYOR) {
+            if (upMat !== WALL && upMat !== CONVEYOR) {
               const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
               for (let s = 0; s < 2; s++) {
                 const dx = cx + (s === 0 ? pref : -pref);
@@ -6027,14 +6783,14 @@ export class SandEngine {
                 }
               }
             }
-            if (!slipped && this.vy[ci] < -0.45 && upMat !== BLOCK && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[uIdx] === 0 && targetY > 0) {
+            if (!slipped && this.vy[ci] < -0.45 && upMat !== WALL && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[uIdx] === 0 && targetY > 0) {
               const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
               const pushY = targetY - 1;
               const pushXs = [cx + pref, cx - pref, cx];
               for (let p = 0; p < 3; p++) {
                 const px = pushXs[p];
                 if (px < 0 || px >= W) continue;
-                if (px !== cx && (this.mat[targetY * W + px] === BLOCK || this.mat[targetY * W + px] === CONVEYOR)) continue;
+                if (px !== cx && (this.mat[targetY * W + px] === WALL || this.mat[targetY * W + px] === CONVEYOR)) continue;
                 const pushIdx = pushY * W + px;
                 if (this.hopperMask[pushIdx] === 0 && this.mat[pushIdx] === EMPTY && this.canEnterEmpty(upMat, pushIdx)) {
                   this.swapCells(uIdx, pushIdx);
@@ -6082,13 +6838,13 @@ export class SandEngine {
     }
 
     const belowIdx = cy + 1 < H ? (cy + 1) * W + cx : -1;
-    const belowMat = belowIdx !== -1 ? this.mat[belowIdx] : BLOCK;
+    const belowMat = belowIdx !== -1 ? this.mat[belowIdx] : WALL;
     const belowAllowed = belowIdx !== -1 && this.canPassFor(ci, belowIdx);
 
     // Leaves resting on WATER float on the surface like MIX (until converted to Compost)
     if (self === LEAVES && belowMat === WATER) {
       if (
-        this.hopperMask[belowIdx] >= 4 &&
+        this.hopperMask[belowIdx] >= 5 &&
         hopperModeOf(this.hopperMask[belowIdx]) === 'solid' &&
         this.isHopperInwardOpen(this.hopperInward[belowIdx], 'solid') &&
         this.canSwapMove(ci, belowIdx)
@@ -6170,7 +6926,7 @@ export class SandEngine {
       return;
     }
 
-    // Case 2: Blocked below by SNOW, SAND, BLOCK, non-matching Filter, or floor -> gentle slope tumble only
+    // Case 2: Blocked below by SNOW, SAND, WALL, non-matching Filter, or floor -> gentle slope tumble only
     if (!(belowMat === EMPTY && belowAllowed)) {
       if (cy + 1 < H) {
         const firstDir = ((this.tickCount + x + y) & 1) === 0 ? -1 : 1;
@@ -6430,7 +7186,7 @@ export class SandEngine {
     // El gas sube atravesando líquidos, granos y vapor; el ácido solo cae por aire y gases
     const passable =
       m === GAS
-        ? target !== GAS && target !== FIRE && target !== SPARK && target !== BLOCK && target !== CONVEYOR
+        ? target !== GAS && target !== FIRE && target !== SPARK && target !== WALL && target !== CONVEYOR
         : target === EMPTY || target === GAS;
     if (!passable || !this.canSwapMove(i, j)) return -1;
     this.swapCells(i, j);
@@ -6441,15 +7197,17 @@ export class SandEngine {
 
   /** Vecino (4 direcciones) que el ácido puede disolver, o -1 */
   private findAcidTarget(x: number, y: number): number {
+    let found = -1;
     for (const [dx, dy] of [[0, 1], [-1, 0], [1, 0], [0, -1]]) {
       const nx = x + dx;
       const ny = y + dy;
       if (nx < 0 || nx >= this.width || ny < 0 || ny >= this.height) continue;
       const j = ny * this.width + nx;
       const m = this.mat[j];
-      if (m !== EMPTY && m !== BLOCK && m !== CONVEYOR && m !== ACID && m !== GAS) return j;
+      if (m === ROCK) return j;
+      if (found < 0 && m !== EMPTY && m !== WALL && m !== CONVEYOR && m !== ACID && m !== GAS && m !== IRON && m !== COPPER && m !== MUD) found = j;
     }
-    return -1;
+    return found;
   }
 
   private transmute(i: number, material: typeof GAS, x: number, y: number): void {
@@ -6804,38 +7562,71 @@ export class SandEngine {
     this.remX[i] = 0;
   }
 
+  /**
+   * El desgaste se acumula en la roca (`fireLife`) y solo lo aplica uno de sus vecinos de ácido,
+   * así no arrastra progreso de rocas anteriores ni se acelera al sumergirla.
+   * Devuelve true si la roca se disolvió y el ácido se volvió gas.
+   */
+  private corrodeRock(acid: number, rock: number, x: number, y: number): boolean {
+    const W = this.width;
+    const rx = rock % W;
+    const lead = [rock - W, rx > 0 ? rock - 1 : -1, rx < W - 1 ? rock + 1 : -1, rock + W].find(
+      (n) => n >= 0 && n < this.size && this.mat[n] === ACID,
+    );
+    if (lead !== acid) return false;
+    const inSieve = this.sieveZone[rock] !== 0;
+    if (this.fireLife[rock] === 0) {
+      this.fireLife[rock] = inSieve
+        ? 30 + Math.floor(Math.random() * 30)
+        : 120 + Math.floor(Math.random() * 60);
+      return false;
+    }
+    // Un punto de desgaste cada 3 ticks dentro del tamiz y cada 5 fuera
+    if (this.tickCount % (inSieve ? 3 : 5) !== 0) return false;
+    this.fireLife[rock] -= 1;
+    if (this.fireLife[rock] > 0) return false;
+    this.reactRock(rock);
+    this.transmute(acid, GAS, x, y);
+    return true;
+  }
+
+  /**
+   * 4 rocas sobre un tamiz dan 2 hierro, 1 cobre y 1 lodo; fuera de su alcance rinde la mitad.
+   * El producto queda donde estaba la roca y desde ahí atraviesa la malla.
+   */
+  private reactRock(rock: number): void {
+    const inSieve = this.sieveZone[rock] !== 0;
+    this.clearCell(rock);
+    if (!inSieve && (this.rockOutside++ & 1) === 1) return;
+    const product = SIEVE_ROCK_PRODUCTS[this.rockYield++ % SIEVE_ROCK_PRODUCTS.length];
+    this.setSieveProduct(rock, product, rock % this.width, Math.floor(rock / this.width));
+  }
+
   /** Ácido: líquido que tarda un instante en disolver un píxel y entonces se vuelve gas */
   private stepAcid(x: number, y: number, i: number): void {
     const [dx, dy] = this.gridDown();
     const target = this.findAcidTarget(x, y);
 
-    if (this.fireLife[i] > 0) {
+    if (target >= 0 && this.mat[target] === ROCK) {
+      this.fireLife[i] = 0;
+      if (this.corrodeRock(i, target, x, y)) return;
+    } else if (this.fireLife[i] > 0) {
       this.fireLife[i] -= 1;
       if (this.fireLife[i] === 0 && target >= 0) {
-        this.addCount(this.mat[target], -1);
-        this.mat[target] = EMPTY;
-        this.vx[target] = 0;
-        this.vy[target] = 0;
-        this.remX[target] = 0;
-        this.remY[target] = 0;
-        this.fireLife[target] = 0;
+        this.clearCell(target);
         this.transmute(i, GAS, x, y);
         return;
       }
     } else if (target >= 0) {
-      this.fireLife[i] =
-        this.mat[target] === ROCK
-          ? 120 + Math.floor(Math.random() * 60)
-          : 20 + Math.floor(Math.random() * 20);
+      this.fireLife[i] = 20 + Math.floor(Math.random() * 20);
     }
 
-    // Caída (hasta 2 celdas); mientras reacciona no se desliza de lado
+    // Caída (hasta 2 celdas) y nivelado, también mientras reacciona
     let j = this.tryMoveFluid(i, x + dx, y + dy);
     if (j >= 0) {
       this.tryMoveFluid(j, x + dx * 2, y + dy * 2);
       return;
     }
-    if (this.fireLife[i] > 0) return;
 
     const side = Math.random() < 0.5 ? -1 : 1;
     for (const s of [side, -side]) {
@@ -7118,7 +7909,7 @@ export class SandEngine {
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
-          m === BLOCK ||
+          m === WALL ||
           m === CONVEYOR ||
           m === SAND ||
           m === SNOW ||
@@ -7346,7 +8137,7 @@ export class SandEngine {
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
-          m === BLOCK ||
+          m === WALL ||
           m === CONVEYOR ||
           m === SAND ||
           m === SNOW ||
@@ -7577,7 +8368,7 @@ export class SandEngine {
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
-          m === BLOCK ||
+          m === WALL ||
           m === CONVEYOR ||
           m === SAND ||
           m === SNOW ||
@@ -7908,7 +8699,7 @@ export class SandEngine {
           } else {
             const upMat = this.mat[uIdx];
             let slipped = false;
-            if (upMat !== BLOCK && upMat !== CONVEYOR) {
+            if (upMat !== WALL && upMat !== CONVEYOR) {
               const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
               for (let s = 0; s < 2; s++) {
                 const dx = cx + (s === 0 ? pref : -pref);
@@ -7924,14 +8715,14 @@ export class SandEngine {
                 }
               }
             }
-            if (!slipped && this.vy[ci] < -0.45 && upMat !== BLOCK && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[uIdx] === 0 && targetY > 0) {
+            if (!slipped && this.vy[ci] < -0.45 && upMat !== WALL && upMat !== CONVEYOR && isLooseMat(upMat) && this.hopperMask[uIdx] === 0 && targetY > 0) {
               const pref = ((this.tickCount + cx + cy) & 1) === 0 ? -1 : 1;
               const pushY = targetY - 1;
               const pushXs = [cx + pref, cx - pref, cx];
               for (let p = 0; p < 3; p++) {
                 const px = pushXs[p];
                 if (px < 0 || px >= W) continue;
-                if (px !== cx && (this.mat[targetY * W + px] === BLOCK || this.mat[targetY * W + px] === CONVEYOR)) continue;
+                if (px !== cx && (this.mat[targetY * W + px] === WALL || this.mat[targetY * W + px] === CONVEYOR)) continue;
                 const pushIdx = pushY * W + px;
                 if (this.hopperMask[pushIdx] === 0 && this.mat[pushIdx] === EMPTY && this.canEnterEmpty(upMat, pushIdx)) {
                   this.swapCells(uIdx, pushIdx);
@@ -7968,13 +8759,13 @@ export class SandEngine {
     if (this.riseMix(cx, cy, ci)) return;
 
     const belowIdx = cy + 1 < H ? (cy + 1) * W + cx : -1;
-    const belowMat = belowIdx !== -1 ? this.mat[belowIdx] : BLOCK;
+    const belowMat = belowIdx !== -1 ? this.mat[belowIdx] : WALL;
     const belowEmpty = belowIdx !== -1 && this.canEnterEmpty(MIX, belowIdx);
 
     // Resting on WATER: float softly and slide gently into adjacent open surface cells
     if (belowMat === WATER) {
       if (
-        this.hopperMask[belowIdx] >= 4 &&
+        this.hopperMask[belowIdx] >= 5 &&
         hopperModeOf(this.hopperMask[belowIdx]) === 'solid' &&
         this.isHopperInwardOpen(this.hopperInward[belowIdx], 'solid') &&
         this.canSwapMove(ci, belowIdx)
@@ -8468,7 +9259,7 @@ export class SandEngine {
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
-          m === BLOCK ||
+          m === WALL ||
           m === CONVEYOR ||
           m === ACID ||
           m === GAS ||
@@ -9022,7 +9813,7 @@ export class SandEngine {
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
-          m === BLOCK ||
+          m === WALL ||
           m === CONVEYOR ||
           m === SAND ||
           m === SNOW ||
@@ -9271,7 +10062,7 @@ export class SandEngine {
         const m = this.mat[sIdx];
         const fm = this.filterMask[sIdx];
         if (
-          m === BLOCK ||
+          m === WALL ||
           m === CONVEYOR ||
           m === ACID ||
           m === GAS ||
@@ -9528,14 +10319,106 @@ export class SandEngine {
       .sort((a, b) => a.depth - b.depth);
 
     this.hopperDriving = true;
-    for (const { tile } of list) this.driveHopper(tile, stamp);
+    for (const { tile } of list) {
+      if (tile.mode === 'sieve') this.runSieve(tile);
+      else this.driveHopper(tile, stamp);
+    }
     this.hopperDriving = false;
+  }
+
+  /**
+   * Mientras tenga un sólido y un líquido a su alcance, la superficie salta (sin pasar del
+   * tercer bloque) y el resto se desordena.
+   */
+  private runSieve(tile: HopperTile): void {
+    const state = tile.sieve;
+    if (!state) return;
+    const W = this.width;
+    const cells = this.sieveCells(tile);
+    let solid = false;
+    let liquid = false;
+    for (const i of cells) {
+      const m = this.mat[i];
+      if (!isHopperCargo(m, 'sieve')) continue;
+      if (isHopperCargo(m, 'solid')) solid = true;
+      else liquid = true;
+    }
+    state.active = solid && liquid;
+    if (!state.active) return;
+
+    const reach = new Set(cells);
+    const top = Math.max(0, tile.ty - SIEVE_REACH);
+    for (const i of cells) {
+      const m = this.mat[i];
+      if (!isHopperCargo(m, 'sieve') || this.waterDir[i] === SIEVE_LAUNCHED) continue;
+      const x = i % W;
+      const y = Math.floor(i / W);
+
+      if (y > top && this.mat[i - W] === EMPTY && Math.random() < SIEVE_JUMP_CHANCE) {
+        // Desde dentro de la malla hay que salir primero por arriba para poder volar
+        const from = y < tile.ty ? i : (tile.ty - 1) * W + x;
+        if (from !== i) {
+          if (!reach.has(from) || !this.canEnterEmpty(m, from)) continue;
+          this.swapCells(i, from);
+          if (this.mat[from] !== m) continue;
+        }
+        const height = 1 + Math.random() * (Math.floor(from / W) - top - 1);
+        if (height < 1) continue;
+        this.vx[from] = (Math.random() - 0.5) * 2;
+        this.vy[from] = SIEVE_RISE_GRAVITY / 2 - Math.sqrt(2 * SIEVE_RISE_GRAVITY * height);
+        this.remX[from] = 0;
+        this.remY[from] = 0;
+        this.waterDir[from] = SIEVE_LAUNCHED;
+        continue;
+      }
+
+      if (Math.random() >= SIEVE_JITTER_CHANCE) continue;
+      const nx = x + Math.floor(Math.random() * 3) - 1;
+      const ny = y + Math.floor(Math.random() * 3) - 1;
+      if (nx < 0 || nx >= W) continue;
+      const j = ny * W + nx;
+      if (j === i || !reach.has(j)) continue;
+      const other = this.mat[j];
+      // Al aire solo se desplaza de lado; hacia arriba se va saltando
+      if (other === EMPTY ? ny !== y : !isHopperCargo(other, 'sieve') || this.waterDir[j] === SIEVE_LAUNCHED) continue;
+      if (this.canSwapMove(i, j)) this.swapCells(i, j);
+    }
+  }
+
+  /** Burbujas solo visuales sobre el material que el tamiz está agitando */
+  private paintSieveBubbles(data: Uint8ClampedArray | Uint8Array, tile: HopperTile): void {
+    if (!tile.sieve?.active) return;
+    const W = this.width;
+    for (let k = 0; k < TILE_SIZE - 2; k++) {
+      const slot = tile.tx * TILE_SIZE + k;
+      const period = 80 + Math.floor(hash2D(slot, tile.ty, this.seed) * 120);
+      const t = this.tickCount + Math.floor(hash2D(slot, tile.ty, this.seed + 1) * period);
+      const cycle = Math.floor(t / period);
+      const rnd = (n: number): number => hash2D(slot, cycle, this.seed + tile.ty * 8 + n);
+      // Cada ciclo cambia la espera, la velocidad, el origen, la deriva y el vaivén
+      const age = (t % period) - rnd(2) * period * 0.6;
+      const rise = Math.floor(age * (0.12 + rnd(3) * 0.22));
+      if (age < 0 || rise >= SIEVE_REACH) continue;
+      const sway = Math.sin(age * (0.07 + rnd(4) * 0.15) + rnd(5) * Math.PI * 2) * (1 + rnd(6) * 2.5);
+      const drift = (rnd(7) - 0.5) * rise * 0.6;
+      const x = Math.round(tile.tx + 1 + rnd(8) * (TILE_SIZE - 3) + drift + sway * Math.min(1, rise / 5));
+      const y = tile.ty - 1 - rise;
+      if (x < 0 || x >= W || y < 0 || y >= this.height) continue;
+      const i = y * W + x;
+      if (!isHopperCargo(this.mat[i], 'sieve')) continue;
+      const alpha = 0.85 * (1 - rise / (SIEVE_REACH + 4));
+      const p = i * 4;
+      for (let c = 0; c < 3; c++) data[p + c] += (255 - data[p + c]) * alpha;
+      data[p + 3] = Math.max(data[p + 3], alpha * 255);
+    }
   }
 
   private driveHopper(hopper: HopperTile, stamp: number): void {
     const W = this.width;
     const H = this.height;
-    const { tx, ty, mode } = hopper;
+    const { tx, ty } = hopper;
+    // Los tamices no empujan: van por runSieve
+    const mode = hopper.mode as Exclude<HopperMode, 'sieve'>;
     const tube = mode === 'solid' ? 1 : mode === 'liquid' ? 2 : 3;
     const push = HOPPER_DIR_CODE[hopper.dir];
     const out = HOPPER_DIR_CODE[hopper.out];
@@ -9632,7 +10515,8 @@ export class SandEngine {
             }
             const fast = isHeavyGranular(m);
             const scale = pushedLen === 2 ? 0.92 : 0.72;
-            const fwd = (fast ? 2.0 + Math.random() * 0.35 : 1.12 + Math.random() * 0.22) * scale;
+            const fwd =
+              (fast ? 2.0 + Math.random() * 0.35 : 1.12 + Math.random() * 0.22) * scale;
             const lat = (Math.random() - 0.5) * (fast ? 1.4 : 1.05);
             this.vx[ni] = lat;
             this.vy[ni] = -fwd;
@@ -9664,7 +10548,7 @@ export class SandEngine {
     stamp: number
   ): number {
     const m0 = this.mat[ni];
-    if (m0 === EMPTY || m0 === BLOCK || m0 === CONVEYOR) return 0;
+    if (m0 === EMPTY || m0 === WALL || m0 === CONVEYOR) return 0;
     if (mode === 'gas' && m0 !== STEAM && m0 !== GAS) return 0;
     if (!isLooseMat(m0) && m0 !== FIRE && m0 !== SPARK) return 0;
     if (this.hopperMask[ni] !== 0) return 0;
@@ -9732,11 +10616,7 @@ export class SandEngine {
         const nloc = nly * PRESSURE_BFS_SIDE + nlx;
         if (this.pressureVisited[nloc] === pStamp) continue;
 
-        if (odx !== 0 && ody !== 0) {
-          const sideA = this.mat[cy * W + gx];
-          const sideB = this.mat[gy * W + cx];
-          if ((sideA === BLOCK || sideA === CONVEYOR) && (sideB === BLOCK || sideB === CONVEYOR)) continue;
-        }
+        if (this.isDiagonalWallPinch(curr, gy * W + gx)) continue;
 
         const next = gy * W + gx;
         const nm = this.mat[next];
@@ -9794,7 +10674,7 @@ export class SandEngine {
           return len;
         }
 
-        if (nm === BLOCK || nm === CONVEYOR) continue;
+        if (nm === WALL || nm === CONVEYOR) continue;
         if (mode === 'gas' && nm !== STEAM && nm !== GAS) continue;
         if (!isLooseMat(nm) && nm !== FIRE && nm !== SPARK) continue;
         if (this.hopperMask[next] !== 0) continue;
@@ -9820,6 +10700,7 @@ export class SandEngine {
     this.stepPortals();
     this.stepSinks();
     this.stepHoles();
+    this.stepForges();
   }
 
   getRigidObjects(): readonly RigidObject[] {
@@ -10060,12 +10941,12 @@ export class SandEngine {
 
   private isWallForParticle(ci: number, moverMat: PaintableMat): boolean {
     const m = this.mat[ci];
-    if (m === BLOCK || m === CONVEYOR) return true;
+    if (m === WALL || m === CONVEYOR) return true;
     const fm = this.filterMask[ci];
     if (fm !== 0 && (fm & (1 << moverMat)) === 0) return true;
     const wall = this.hopperMask[ci];
     if (
-      wall >= 4 &&
+      wall >= 5 &&
       isHopperCargo(moverMat, hopperModeOf(wall)) &&
       !this.isHopperInwardOpen(this.hopperInward[ci], hopperModeOf(wall))
     ) {
@@ -10103,7 +10984,7 @@ export class SandEngine {
     q[tail++] = startIdx;
 
     const preferUp =
-      moverMat === WATER || moverMat === OIL || moverMat === ACID || moverMat === LAVA || isMoltenLiquid(moverMat) || moverMat === STEAM || moverMat === GAS;
+      moverMat === WATER || moverMat === MUD || moverMat === OIL || moverMat === ACID || moverMat === LAVA || isMoltenLiquid(moverMat) || moverMat === STEAM || moverMat === GAS;
     const upX = -this.gravX;
     const upY = -this.gravY;
     const pushLen = Math.hypot(pushX, pushY);
@@ -10198,7 +11079,7 @@ export class SandEngine {
           const i = rowBase + gx;
           if (this.rigidMask[i] !== obj.id) continue;
           const m = this.mat[i];
-          if (m === EMPTY || m === BLOCK || m === CONVEYOR) continue;
+          if (m === EMPTY || m === WALL || m === CONVEYOR) continue;
           if (isLooseMat(m)) {
             const awayX = gx + 0.5 - obj.x + obj.vx * 1.5;
             const awayY = gy + 0.5 - obj.y + obj.vy * 1.5;
@@ -10277,11 +11158,11 @@ export class SandEngine {
     if (gx < 0 || gx >= this.width || gy < 0 || gy >= this.height) return true;
     const ci = gy * this.width + gx;
     const m = this.mat[ci];
-    return m === BLOCK || m === CONVEYOR || this.filterMask[ci] !== 0;
+    return m === WALL || m === CONVEYOR || this.filterMask[ci] !== 0;
   }
 
   /**
-   * Proyecta un cuerpo rígido fuera de bordes y celdas estáticas (BLOCK / CONVEYOR / FILTER)
+   * Proyecta un cuerpo rígido fuera de bordes y celdas estáticas (WALL / CONVEYOR / FILTER)
    * usando SAT OBB-vs-celda y respetando caras expuestas para evitar atascos internos o túneles.
    */
   private projectRigidOutOfStatic(obj: RigidObject, hard: boolean): {
@@ -10601,7 +11482,7 @@ export class SandEngine {
       const ci = gy * W + gx;
       const m = this.mat[ci];
       return (
-        m === BLOCK ||
+        m === WALL ||
         m === CONVEYOR ||
         this.filterMask[ci] !== 0 ||
         m === SAND ||
@@ -10752,11 +11633,11 @@ export class SandEngine {
         if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
         const ci = gy * W + gx;
         const m = this.mat[ci];
-        if (this.hopperMask[ci] === 1 || this.hopperMask[ci] === 4) {
+        if (this.hopperMask[ci] === 1 || this.hopperMask[ci] === 5) {
           shouldWake = true;
           break;
         }
-        if (m === WATER || m === OIL || m === LAVA || m === ACID || isMoltenLiquid(m)) {
+        if (m === WATER || m === MUD || m === OIL || m === LAVA || m === ACID || isMoltenLiquid(m)) {
           liquidCount += 1;
         }
       }
@@ -10931,7 +11812,7 @@ export class SandEngine {
           else if (m === LAVA) lavaHits += 1;
           else if (m === ACID) acidHits += 1;
 
-          if (this.hopperMask[ci] === 1 || this.hopperMask[ci] === 4) {
+          if (this.hopperMask[ci] === 1 || this.hopperMask[ci] === 5) {
             const tile = SandEngine.getTileOrigin(gx, gy, H);
             const hopper = this.hoppers.get(`${tile.left},${tile.top}`);
             if (hopper && hopper.mode === 'solid') {
@@ -11715,9 +12596,11 @@ export class SandEngine {
 
     const stamp = this.tickStamp;
     this.stepConveyors(stamp);
+    this.stepSieves();
     this.stepHoppers(stamp);
 
-    const leftToRight = (this.tickCount & 1) === 0;
+    // 0,1,1,0: las tolvas actúan en ticks pares y así el barrido siguiente también alterna de lado
+    const leftToRight = ((this.tickCount ^ (this.tickCount >> 1)) & 1) === 0;
     const W = this.width;
     const H = this.height;
 
@@ -11752,7 +12635,7 @@ export class SandEngine {
 
           if (
             m === EMPTY ||
-            m === BLOCK ||
+            m === WALL ||
             m === CONVEYOR ||
             m === STEAM ||
             m === GAS ||
@@ -11763,9 +12646,13 @@ export class SandEngine {
             continue;
           }
           if (m === LEAVES && this.burnLeaves(x, y, i)) continue;
-          if (this.hopperMask[i] !== 0 && isHopperCargo(m, hopperModeOf(this.hopperMask[i]))) {
+          if (this.isHeldByHopper(m, i)) {
             continue;
           }
+
+          if (this.passThroughSieve(x, y, i)) continue;
+          if (isHeavyGranular(m) && this.sinkSlowly(x, y, i)) continue;
+          if (this.riseFromSieve(x, y, i)) continue;
 
           if (m === SAND || m === COAL || m === ROCK || m === COMPOST) {
             this.stepSand(x, y, i);
@@ -11783,6 +12670,8 @@ export class SandEngine {
             this.stepMoltenLiquid(x, y, i, m as PaintableMat);
           } else if (m === OIL) {
             this.stepOil(x, y, i);
+          } else if (m === MUD) {
+            this.stepMud(x, y, i);
           } else if (m === ACID) {
             this.stepAcid(x, y, i);
           }
@@ -11840,7 +12729,7 @@ export class SandEngine {
       const m = this.mat[i];
       if (
         m === EMPTY ||
-        m === BLOCK ||
+        m === WALL ||
         m === CONVEYOR ||
         m === STEAM ||
         m === GAS ||
@@ -11851,9 +12740,13 @@ export class SandEngine {
         return;
       }
       if (m === LEAVES && this.burnLeaves(x, y, i)) return;
-      if (this.hopperMask[i] !== 0 && isHopperCargo(m, hopperModeOf(this.hopperMask[i]))) {
+      if (this.isHeldByHopper(m, i)) {
         return;
       }
+
+      if (this.passThroughSieve(x, y, i)) return;
+      if (isHeavyGranular(m) && this.sinkSlowly(x, y, i)) return;
+      if (this.riseFromSieve(x, y, i)) return;
 
       if (m === SAND || m === COAL || m === ROCK || m === COMPOST) {
         this.stepSandTilted(x, y, i);
@@ -11871,10 +12764,120 @@ export class SandEngine {
         this.stepMoltenLiquid(x, y, i, m as PaintableMat);
       } else if (m === OIL) {
         this.stepLiquidTilted(x, y, i, OIL, 0.14, 2.0, 0.85, 0.52, 0.2, 0.4, 0.28);
+      } else if (m === MUD) {
+        this.stepMud(x, y, i);
       } else if (m === ACID) {
         this.stepAcid(x, y, i);
       }
     });
+  }
+
+  /**
+   * Cintas y filtros. Las contiguas con igual sentido y filtro forman un grupo cuyo contorno
+   * gira como una sola oruga, con un punto rojo por contorno.
+   */
+  private paintBelts(data: Uint8Array | Uint8ClampedArray): void {
+    if (this.conveyors.size === 0 && this.filters.size === 0) return;
+    type Belt = { tx: number; ty: number; dir: -1 | 1; mats: PaintableMat[] | null };
+    const belts = new Map<string, Belt>();
+    for (const [key, c] of this.conveyors) belts.set(key, { tx: c.tx, ty: c.ty, dir: c.dir, mats: null });
+    for (const [key, f] of this.filters) belts.set(key, { tx: f.tx, ty: f.ty, dir: f.dir, mats: f.filterMats });
+
+    const W = this.width;
+    const H = this.height;
+    const beltStep = Math.floor(this.tickCount / 5);
+    const seen = new Set<string>();
+    const paint = (x: number, y: number, r: number, g: number, b: number) => {
+      if (x < 0 || x >= W || y < 0 || y >= H) return;
+      const p = (y * W + x) * 4;
+      data[p] = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+      data[p + 3] = 255;
+    };
+    // Sentidos: este, sur, oeste, norte
+    const stepX = [1, 0, -1, 0];
+    const stepY = [0, 1, 0, -1];
+
+    for (const [key, first] of belts) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const signature = `${first.dir}:${first.mats?.join() ?? ''}`;
+      const group = [first];
+      const members = new Set([key]);
+      for (let n = 0; n < group.length; n++) {
+        for (let d = 0; d < 4; d++) {
+          const next = `${group[n].tx + stepX[d] * TILE_SIZE},${group[n].ty + stepY[d] * TILE_SIZE}`;
+          const belt = belts.get(next);
+          if (!belt || seen.has(next) || `${belt.dir}:${belt.mats?.join() ?? ''}` !== signature) continue;
+          seen.add(next);
+          members.add(next);
+          group.push(belt);
+        }
+      }
+      const inGroup = (x: number, y: number) =>
+        members.has(
+          `${first.tx + Math.floor((x - first.tx) / TILE_SIZE) * TILE_SIZE},${first.ty + Math.floor((y - first.ty) / TILE_SIZE) * TILE_SIZE}`
+        );
+
+      // Recorre cada contorno del grupo dejando el exterior a la izquierda
+      const edge = new Set<string>();
+      for (const tile of group) {
+        for (const [lx, ly] of BELT_BORDER) {
+          const sx = tile.tx + lx;
+          const sy = tile.ty + ly;
+          if (edge.has(`${sx},${sy}`)) continue;
+          let d = [0, 1, 2, 3].find((v) => !inGroup(sx + stepX[(v + 3) % 4], sy + stepY[(v + 3) % 4]));
+          if (d === undefined) continue;
+          const loop: Array<[number, number]> = [];
+          let x = sx;
+          let y = sy;
+          let firstMove = -1;
+          for (;;) {
+            const heading: number = d;
+            d = [3, 0, 1, 2]
+              .map((turn) => (heading + turn) % 4)
+              .find((v) => inGroup(x + stepX[v], y + stepY[v]))!;
+            if (x === sx && y === sy) {
+              if (d === firstMove) break;
+              if (firstMove < 0) firstMove = d;
+            }
+            loop.push([x, y]);
+            edge.add(`${x},${y}`);
+            x += stepX[d];
+            y += stepY[d];
+          }
+          const len = loop.length;
+          loop.forEach(([px, py], k) => {
+            const t = (((k - beltStep * first.dir) % len) + len) % len;
+            if (t === 0) paint(px, py, 239, 68, 68);
+            else if ((t >> 1) & 1) paint(px, py, 86, 90, 100);
+            else paint(px, py, 150, 156, 166);
+          });
+        }
+      }
+
+      for (const belt of group) {
+        const colorA = belt.mats && FILTER_SIEVE_COLOR[belt.mats[0]];
+        const colorB = belt.mats && FILTER_SIEVE_COLOR[belt.mats[1] ?? belt.mats[0]];
+        for (let ly = 0; ly < TILE_SIZE; ly++) {
+          for (let lx = 0; lx < TILE_SIZE; lx++) {
+            const gx = belt.tx + lx;
+            const gy = belt.ty + ly;
+            if (edge.has(`${gx},${gy}`)) continue;
+            const seam = lx === 0 || ly === 0 || lx === TILE_SIZE - 1 || ly === TILE_SIZE - 1;
+            if (colorA && colorB) {
+              // Tamiz; los píxeles restantes quedan transparentes para ver pasar las partículas
+              if (seam || (lx + ly) & 1) continue;
+              const [r, g, b] = (((ly - 1) * 3 + lx - 1) >> 1) & 1 ? colorB : colorA;
+              paint(gx, gy, r, g, b);
+            } else if (seam) paint(gx, gy, 58, 60, 68);
+            else if (lx === 2 && ly === 2) paint(gx, gy, 242, 242, 240);
+            else paint(gx, gy, 22, 22, 26);
+          }
+        }
+      }
+    }
   }
 
   renderToBuffer(cursorX: number | null, cursorY: number | null, isHoldingHand: boolean, toolSize: number): void {
@@ -11947,7 +12950,7 @@ export class SandEngine {
           data[p + 1] = clampByte(this.bgG + (this.colG[i] - this.bgG) * mix);
           data[p + 2] = clampByte(this.bgB + (this.colB[i] - this.bgB) * mix);
           data[p + 3] = 255;
-        } else if ((m === LEAVES && this.fireLife[i] === 0) || m === COAL || m === ROCK || m === COMPOST) {
+        } else if ((m === LEAVES && this.fireLife[i] === 0) || m === COAL || m === ROCK || m === COMPOST || m === MUD) {
           const light = y > 0 && this.mat[i - W] === EMPTY ? 12 : 0;
           data[p] = clampByte(this.colR[i] + light);
           data[p + 1] = clampByte(this.colG[i] + light);
@@ -12104,7 +13107,7 @@ export class SandEngine {
           data[p + 1] = (sg * alpha + this.bgG * (1 - alpha)) | 0;
           data[p + 2] = (sb * alpha + this.bgB * (1 - alpha)) | 0;
           data[p + 3] = 255;
-        } else if (m === BLOCK) {
+        } else if (m === WALL) {
           data[p] = this.colR[i];
           data[p + 1] = this.colG[i];
           data[p + 2] = this.colB[i];
@@ -12208,79 +13211,7 @@ export class SandEngine {
 
     const beltPhase = Math.floor(this.tickCount / 5) % 16;
 
-    const paintBeltBorderPixel = (
-      p: number,
-      lx: number,
-      ly: number,
-      markLx: number,
-      markLy: number,
-      isLeft: boolean,
-      isRight: boolean,
-      isTop: boolean,
-      isBottom: boolean
-    ) => {
-      if (lx === markLx && ly === markLy) {
-        data[p] = 239;
-        data[p + 1] = 68;
-        data[p + 2] = 68;
-        data[p + 3] = 255;
-      } else {
-        const isCorner = (isLeft || isRight) && (isTop || isBottom);
-        if (isCorner) {
-          data[p] = 174;
-          data[p + 1] = 180;
-          data[p + 2] = 190;
-        } else if (isTop || isLeft) {
-          data[p] = 146;
-          data[p + 1] = 152;
-          data[p + 2] = 162;
-        } else {
-          data[p] = 122;
-          data[p + 1] = 128;
-          data[p + 2] = 138;
-        }
-        data[p + 3] = 255;
-      }
-    };
-
-    // Unified 5x5 Conveyor blocks: gray border, rotating red pixel, complete black 3x3 wheel + white hub
-    if (this.conveyors.size > 0) {
-      for (const conv of this.conveyors.values()) {
-        const markIdx = conv.dir === 1 ? beltPhase : (16 - beltPhase) % 16;
-        const [markLx, markLy] = BELT_BORDER[markIdx];
-
-        for (let ly = 0; ly < TILE_SIZE; ly++) {
-          const gy = conv.ty + ly;
-          if (gy < 0 || gy >= H) continue;
-          const isTop = ly === 0;
-          const isBottom = ly === TILE_SIZE - 1;
-
-          for (let lx = 0; lx < TILE_SIZE; lx++) {
-            const gx = conv.tx + lx;
-            if (gx < 0 || gx >= W) continue;
-            const isLeft = lx === 0;
-            const isRight = lx === TILE_SIZE - 1;
-            const p = (gy * W + gx) * 4;
-
-            if (isLeft || isRight || isTop || isBottom) {
-              paintBeltBorderPixel(p, lx, ly, markLx, markLy, isLeft, isRight, isTop, isBottom);
-            } else if (lx === 2 && ly === 2) {
-              // White center axle hub
-              data[p] = 242;
-              data[p + 1] = 242;
-              data[p + 2] = 240;
-              data[p + 3] = 255;
-            } else {
-              // Complete solid black inner wheel
-              data[p] = 22;
-              data[p + 1] = 22;
-              data[p + 2] = 26;
-              data[p + 3] = 255;
-            }
-          }
-        }
-      }
-    }
+    this.paintBelts(data);
 
     // Transparent 5x5 directional hoppers: gray 1px outer border; the final exit tile replaces its straight end with an internal chevron arrow
     if (this.hoppers.size > 0) {
@@ -12298,6 +13229,25 @@ export class SandEngine {
         const openBottom = (hasAhead && dy === 1) || feeds(0, 1);
         const openLeft = (hasAhead && dx === -1) || feeds(-1, 0);
         const openRight = (hasAhead && dx === 1) || feeds(1, 0);
+
+        if (hopper.mode === 'sieve') {
+          for (let ly = 0; ly < TILE_SIZE; ly++) {
+            for (let lx = 0; lx < TILE_SIZE; lx++) {
+              const gx = hopper.tx + lx;
+              const gy = hopper.ty + ly;
+              if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+              const frame = lx === 0 || lx === TILE_SIZE - 1 || ly === TILE_SIZE - 1;
+              if (!frame && (lx + ly) & 1) continue;
+              const p = (gy * W + gx) * 4;
+              data[p] = frame ? 244 : 238;
+              data[p + 1] = frame ? 194 : 238;
+              data[p + 2] = frame ? 176 : 236;
+              data[p + 3] = 255;
+            }
+          }
+          this.paintSieveBubbles(data, hopper);
+          continue;
+        }
 
         const showExitArrow = !hasAhead;
 
@@ -12353,44 +13303,64 @@ export class SandEngine {
       }
     }
 
-    // Unified 5x5 Filter blocks: identical gray border + rotating red pixel, transparent checkerboard sieve inside
-    if (this.filters.size > 0) {
-      for (const flt of this.filters.values()) {
-        const markIdx = flt.dir === 1 ? beltPhase : (16 - beltPhase) % 16;
-        const [markLx, markLy] = BELT_BORDER[markIdx];
-        const colorA = FILTER_SIEVE_COLOR[flt.filterMats[0]];
-        const colorB = FILTER_SIEVE_COLOR[flt.filterMats[1] ?? flt.filterMats[0]];
-
-        for (let ly = 0; ly < TILE_SIZE; ly++) {
-          const gy = flt.ty + ly;
-          if (gy < 0 || gy >= H) continue;
-          const isTop = ly === 0;
-          const isBottom = ly === TILE_SIZE - 1;
-
-          for (let lx = 0; lx < TILE_SIZE; lx++) {
-            const gx = flt.tx + lx;
-            if (gx < 0 || gx >= W) continue;
-            const isLeft = lx === 0;
-            const isRight = lx === TILE_SIZE - 1;
-            const p = (gy * W + gx) * 4;
-
-            if (isLeft || isRight || isTop || isBottom) {
-              paintBeltBorderPixel(p, lx, ly, markLx, markLy, isLeft, isRight, isTop, isBottom);
-            } else if (((lx + ly) & 1) === 0) {
-              // Píxeles fijos del tamiz, alternando los colores de los dos primeros elementos
-              const [sr, sg, sb] = (((ly - 1) * 3 + lx - 1) >> 1) & 1 ? colorB : colorA;
-              data[p] = sr;
-              data[p + 1] = sg;
-              data[p + 2] = sb;
-              data[p + 3] = 255;
-            }
-            // Checkerboard odd cells remain untouched (transparent) so passing particles show through
-          }
+    for (const f of this.forges.values()) {
+      const { w, h } = FORGE_SHAPES[f.shape];
+      const [dx, dy] = FORGE_VEC[f.dir];
+      const metal = FILTER_SIEVE_COLOR[FORGE_METALS[f.metal].solid];
+      const paint = (lx: number, ly: number, c: readonly number[]) => {
+        const gx = f.tx + lx;
+        const gy = f.ty - TILE_SIZE + ly;
+        if (gx < 0 || gx >= W || gy < 0 || gy >= H) return;
+        const p = (gy * W + gx) * 4;
+        data[p] = c[0];
+        data[p + 1] = c[1];
+        data[p + 2] = c[2];
+        data[p + 3] = 255;
+      };
+      // Carcasa de hierro con bisel
+      for (let ly = 0; ly < FORGE_SIZE; ly++) {
+        for (let lx = 0; lx < FORGE_SIZE; lx++) {
+          const light = lx === 0 || ly === 0;
+          const dark = lx === 9 || ly === 9;
+          paint(lx, ly, dark ? [38, 34, 42] : light ? [156, 146, 158] : (lx + ly) % 2 ? [88, 80, 92] : [100, 91, 104]);
         }
       }
+      for (const [lx, ly] of [[8, 1], [1, 8], [8, 8]]) paint(lx, ly, [210, 200, 184]);
+
+      // Coordenadas orientadas: avance hacia la salida y posición lateral
+      const face = (along: number, side: number, c: readonly number[]) =>
+        paint(
+          dx === 0 ? side : dx > 0 ? along : 9 - along,
+          dy === 0 ? side : dy > 0 ? along : 9 - along,
+          c
+        );
+      // Rejilla de entrada en toda la cara posterior
+      for (let side = 1; side < 9; side++) face(0, side, side % 2 ? [14, 10, 12] : metal);
+      // Boquilla de salida con flecha
+      for (let side = 2; side < 8; side++) face(8, side, [44, 36, 32]);
+      for (const [along, side] of [[9, 4], [9, 5], [8, 3], [8, 4], [8, 5], [8, 6]]) face(along, side, [252, 214, 92]);
+
+      // Molde central: se llena de abajo hacia arriba y el metal ondula en tonos mientras trabaja
+      const x0 = (FORGE_SIZE - w) >> 1;
+      const y0 = 5 - (h >> 1);
+      const phase = Math.floor(performance.now() / 160);
+      for (let ly = 0; ly < h; ly++) {
+        for (let lx = 0; lx < w; lx++) {
+          const filled = (h - 1 - ly) * w + lx < f.count;
+          const tone = f.busy ? [0.7, 1, 1.35][(phase + lx + ly) % 3] : 1;
+          paint(x0 + lx, y0 + ly, filled ? metal.map((v) => Math.min(255, Math.round(v * tone))) : [22, 18, 24]);
+        }
+      }
+
+      // Luz de estado
+      const led = f.busy ? [52, 224, 84] : [232, 46, 46];
+      paint(1, 1, f.busy ? [190, 255, 200] : [255, 170, 160]);
+      paint(2, 1, led);
+      paint(1, 2, led);
+      paint(2, 2, f.busy ? [26, 128, 48] : [134, 22, 26]);
     }
 
-    // AB y AN se dibujan por encima de las partículas
+    // agujero blanco y agujero negro se dibujan por encima de las partículas
     for (const hole of this.holes.values()) {
       const [cr, cg, cb] = hole.mat === null ? [242, 242, 240] : FILTER_SIEVE_COLOR[hole.mat];
       const ring = hole.mat === null ? 16 : 242;
@@ -12416,6 +13386,28 @@ export class SandEngine {
           if (lx === 2 && ly === 2) paint(lx, ly, cr, cg, cb);
           else paint(lx, ly, ring, ring, ring);
         }
+      }
+
+      // Partículas solo visuales y esporádicas: el negro las atrae, el blanco las expulsa y se desvanecen
+      const dust = hole.mat === null ? [186, 176, 214] : [cr, cg, cb];
+      for (let slot = 0; slot < 2; slot++) {
+        const period = 110 + slot * 53;
+        const clock = this.tickCount + Math.floor(hash2D(hole.tx, hole.ty, slot + 5) * period);
+        const age = clock % period;
+        const cycle = Math.floor(clock / period);
+        if (age >= 36 || hash2D(hole.tx + cycle, hole.ty + slot * 31, 71) > 0.6) continue;
+        const t = age / 36;
+        const inward = hole.mat === null;
+        const radius = inward ? 1 + 8 * (1 - t * t) : 1 + 8 * t;
+        const angle = hash2D(hole.tx + slot, hole.ty + cycle, 113) * Math.PI * 2 + (inward ? t * 0.9 : 0);
+        const gx = Math.floor(hole.tx + 2.5 + Math.cos(angle) * radius);
+        const gy = Math.floor(hole.ty + 2.5 + Math.sin(angle) * radius);
+        if (gx < 0 || gx >= W || gy < 0 || gy >= H) continue;
+        const alpha = inward ? Math.min(1, t * 3) : 1 - t;
+        const p = (gy * W + gx) * 4;
+        const empty = data[p + 3] === 0;
+        for (let c = 0; c < 3; c++) data[p + c] = empty ? dust[c] : data[p + c] + (dust[c] - data[p + c]) * alpha;
+        data[p + 3] = empty ? Math.round(alpha * 255) : 255;
       }
     }
 
@@ -12488,6 +13480,5 @@ export class SandEngine {
     this.renderTerrainLighting();
     this.renderTerrainEffects();
     this.renderLasers();
-    this.renderSlime();
   }
 }
