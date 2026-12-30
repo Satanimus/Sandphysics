@@ -1,9 +1,20 @@
-import type { ForgeShape, HopperDirection, HopperMode } from './types';
+import {
+  DEFAULT_SIGN_FONT_SIZE,
+  MAX_SIGN_FONT_SIZE,
+  MIN_SIGN_FONT_SIZE,
+  type ForgeShape,
+  type HopperDirection,
+  type HopperMode,
+  type ReducerOrientation,
+  type ReducerWidth,
+} from './types';
 import {
   ACID,
   COAL,
   COMPOST,
   COPPER,
+  DRY_FERTILIZER,
+  FERTILIZER,
   GAS,
   GOLD,
   IRON,
@@ -13,8 +24,10 @@ import {
   MOLTEN_COPPER,
   MOLTEN_GOLD,
   MOLTEN_IRON,
+  MOLTEN_OBSIDIAN,
   MOLTEN_QUARTZ,
   MUD,
+  OBSIDIAN,
   OIL,
   QUARTZ,
   ROCK,
@@ -91,7 +104,11 @@ export const ELEMENT_TO_CODE: Record<PaintableMat, number> = {
   [MOLTEN_IRON]: 20, // Hierro Liq
   [MOLTEN_COPPER]: 21, // Cobre Liq
   [MUD]: 22, // Lodo
-  // Próximos elementos: 23, 24...
+  [OBSIDIAN]: 23, // Obsidiana
+  [MOLTEN_OBSIDIAN]: 24, // Obsidiana Liq
+  [FERTILIZER]: 25, // Abono
+  [DRY_FERTILIZER]: 26, // Abono seco
+  // Próximos elementos: 27, 28...
 };
 
 /** Traducción inversa generada automáticamente desde ELEMENT_TO_CODE */
@@ -114,6 +131,11 @@ export const TILE_CODES = {
   PORTAL: 'H', // H<a=ent|b=sal><idPar>     → portal enlazado por id numérico
   FORGE: 'I', // I<empuje><a=2x3|b=4x4><el>.<cargado> → forja 10×10, en su cuadrante inferior izquierdo
   OCCUPIED: 'J', // J                         → cuadrante ocupado por un objeto mayor
+  BOMB: 'K', // K                         → bomba (apagada al cargar)
+  SIGN: 'L', // L[~tam.][base64url]         → cartel en capa de fondo (tamaño y texto opcional)
+  GATE: 'M', // M<a=abierta|b=cerrada>      → compuerta multidireccional
+  REDUCER: 'N', // N<1..4>[v|h]            → paso reductor simétrico (ancho 1-4 px y orientación)
+  PLANT: 'O', // O<1=creativo|0=natural><seg>.<hojas>.<1=mix|0> → bloque enredadera de planta
   LOOSE: 'Z', // Z<el>.<cant>…             → partículas sueltas por conteo
   EMPTY: '_', // _ o _*N                   → cuadrante vacío
 } as const;
@@ -163,11 +185,15 @@ export type EncodedFixedTile =
   | { kind: 'wall' }
   | { kind: 'terrain'; mat: PaintableMat }
   | { kind: 'laser'; on: boolean; angleDeg: number }
+  | { kind: 'bomb' }
   | { kind: 'hopper'; mode: HopperMode; dir: HopperDirection; out: HopperDirection }
   | { kind: 'conveyor'; dir: -1 | 1; filterMats: PaintableMat[] }
   | { kind: 'hole'; mat: PaintableMat | null }
   | { kind: 'portal'; side: 'a' | 'b'; pairId: number }
   | { kind: 'forge'; dir: HopperDirection; shape: ForgeShape; mat: PaintableMat; count: number }
+  | { kind: 'gate'; open: boolean }
+  | { kind: 'reducer'; width: ReducerWidth; orient: ReducerOrientation }
+  | { kind: 'plant'; creative: boolean; segment: number; leavesSpawned: number; spawnedMix: boolean }
   | { kind: 'occupied' };
 
 export interface LooseCount {
@@ -181,6 +207,10 @@ export interface EncodedTile {
   /** Fila ordinal desde abajo (0 = suelo .. rows-1 = techo) */
   rowFromBottom: number;
   fixed?: EncodedFixedTile;
+  /** Texto del cartel en capa de fondo si hay un cuadrante de cartel en esta celda */
+  signText?: string;
+  /** Tamaño de letra del cartel en unidades de cuadrícula */
+  signFontSize?: number;
   /** Cuadrante 5×5 completo de un solo elemento (código A<el>) */
   fullMat?: PaintableMat;
   /** Conteo de partículas sueltas en cuadrante parcial/mixto (código Z...) */
@@ -212,6 +242,8 @@ function encodeFixedTile(tile: EncodedFixedTile): string {
       const deg = ((Math.round(tile.angleDeg) % 360) + 360) % 360;
       return `${TILE_CODES.LASER}${state}${deg}`;
     }
+    case 'bomb':
+      return TILE_CODES.BOMB;
     case 'hopper': {
       const base = `${TILE_CODES.HOPPER}${HOPPER_MODE_TO_CODE[tile.mode]}${HOPPER_DIR_TO_CODE[tile.dir]}`;
       return tile.out !== tile.dir ? `${base}${HOPPER_DIR_TO_CODE[tile.out]}` : base;
@@ -228,6 +260,14 @@ function encodeFixedTile(tile: EncodedFixedTile): string {
         : `${TILE_CODES.HOLE}b${ELEMENT_TO_CODE[tile.mat]}`;
     case 'portal':
       return `${TILE_CODES.PORTAL}${tile.side}${tile.pairId}`;
+    case 'gate':
+      return `${TILE_CODES.GATE}${tile.open ? 'a' : 'b'}`;
+    case 'reducer': {
+      const orientPart = tile.orient === 'horizontal' ? 'h' : '';
+      return `${TILE_CODES.REDUCER}${tile.width}${orientPart}`;
+    }
+    case 'plant':
+      return `${TILE_CODES.PLANT}${tile.creative ? '1' : '0'}${tile.segment}.${tile.leavesSpawned}.${tile.spawnedMix ? '1' : '0'}`;
   }
 }
 
@@ -241,10 +281,43 @@ function encodeLoose(loose: LooseCount[]): string {
   return parts.length ? `${TILE_CODES.LOOSE}${parts.join('.')}` : '';
 }
 
+function encodeSignText(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeSignText(raw: string): string {
+  try {
+    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    const bin = atob(b64 + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
 function encodeCell(tile: EncodedTile | undefined): string {
   if (!tile) return TILE_CODES.EMPTY;
   const parts: string[] = [];
   if (tile.fixed) parts.push(encodeFixedTile(tile.fixed));
+  if (tile.signText !== undefined) {
+    const hasCustomSize =
+      tile.signFontSize !== undefined &&
+      Math.abs(tile.signFontSize - DEFAULT_SIGN_FONT_SIZE) > 0.01;
+    const payload = tile.signText.length > 0 ? encodeSignText(tile.signText) : '';
+    if (hasCustomSize) {
+      const clamped = Math.max(MIN_SIGN_FONT_SIZE, Math.min(MAX_SIGN_FONT_SIZE, tile.signFontSize!));
+      const sizeStr = Number(clamped.toFixed(1));
+      parts.push(`${TILE_CODES.SIGN}~${sizeStr}.${payload}`);
+    } else {
+      parts.push(payload ? `${TILE_CODES.SIGN}${payload}` : TILE_CODES.SIGN);
+    }
+  }
   if (tile.fullMat !== undefined) {
     parts.push(`${TILE_CODES.FULL_ELEMENT}${ELEMENT_TO_CODE[tile.fullMat]}`);
   } else if (tile.loose && tile.loose.length > 0) {
@@ -423,6 +496,59 @@ function parseSubToken(
       }
       return;
     }
+    case TILE_CODES.BOMB: {
+      target.fixed = { kind: 'bomb' };
+      return;
+    }
+    case TILE_CODES.SIGN: {
+      if (rest.startsWith('~')) {
+        const afterTilde = rest.slice(1);
+        const dotIdx = afterTilde.indexOf('.');
+        if (dotIdx !== -1) {
+          const parsedSize = parseFloat(afterTilde.slice(0, dotIdx));
+          target.signFontSize = Number.isFinite(parsedSize)
+            ? Math.max(MIN_SIGN_FONT_SIZE, Math.min(MAX_SIGN_FONT_SIZE, parsedSize))
+            : DEFAULT_SIGN_FONT_SIZE;
+          const txtPart = afterTilde.slice(dotIdx + 1);
+          target.signText = txtPart.length > 0 ? decodeSignText(txtPart) : '';
+        } else {
+          target.signFontSize = DEFAULT_SIGN_FONT_SIZE;
+          target.signText = afterTilde.length > 0 ? decodeSignText(afterTilde) : '';
+        }
+      } else {
+        target.signFontSize = DEFAULT_SIGN_FONT_SIZE;
+        target.signText = rest.length > 0 ? decodeSignText(rest) : '';
+      }
+      return;
+    }
+    case TILE_CODES.GATE: {
+      const open = rest[0] === 'a';
+      target.fixed = { kind: 'gate', open };
+      return;
+    }
+    case TILE_CODES.REDUCER: {
+      const wNum = parseInt(rest[0] ?? '', 10);
+      const width: ReducerWidth = wNum === 1 || wNum === 2 || wNum === 3 || wNum === 4 ? wNum : 1;
+      const code = rest[1];
+      const orient: ReducerOrientation = code === 'h' || code === 'c' || code === 'd' ? 'horizontal' : 'vertical';
+      target.fixed = { kind: 'reducer', width, orient };
+      return;
+    }
+    case TILE_CODES.PLANT: {
+      const creative = rest[0] === '1';
+      const parts = rest.slice(1).split('.');
+      const seg = parseInt(parts[0] ?? '1', 10);
+      const leaves = parseInt(parts[1] ?? '2', 10);
+      const spawnedMix = parts[2] === '1';
+      target.fixed = {
+        kind: 'plant',
+        creative,
+        segment: Number.isFinite(seg) && seg >= 1 ? seg : 1,
+        leavesSpawned: Number.isFinite(leaves) && leaves >= 1 && leaves <= 4 ? leaves : 2,
+        spawnedMix,
+      };
+      return;
+    }
     case TILE_CODES.LOOSE: {
       const parsed = parseLooseSegment(rest);
       if (parsed.length > 0) target.loose = parsed;
@@ -523,7 +649,7 @@ export function decodeLevel(rawInput: string): DecodeResult {
             for (const sub of subParts) {
               parseSubToken(sub, tile, warnings);
             }
-            if (tile.fixed || tile.fullMat !== undefined || (tile.loose && tile.loose.length > 0)) {
+            if (tile.fixed || tile.signText !== undefined || tile.fullMat !== undefined || (tile.loose && tile.loose.length > 0)) {
               tiles.push(tile);
             }
           }

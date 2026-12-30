@@ -4,11 +4,16 @@ export type ToolMode =
   | 'terrain'
   | 'drill'
   | 'laser'
+  | 'bomb'
   | 'conveyor'
   | 'hopper'
   | 'emitter'
   | 'portal'
   | 'forge'
+  | 'sign'
+  | 'gate'
+  | 'reducer'
+  | 'plant'
   | 'water'
   | 'snow'
   | 'lava'
@@ -22,17 +27,22 @@ export type ToolMode =
   | 'quartz'
   | 'iron'
   | 'copper'
+  | 'obsidian'
   | 'compost'
+  | 'fertilizer'
+  | 'dry_fertilizer'
   | 'molten_gold'
   | 'molten_quartz'
   | 'molten_iron'
   | 'molten_copper'
+  | 'molten_obsidian'
   | 'acid'
   | 'gas'
   | 'mud'
   | 'sieve'
   | 'hand'
   | 'eraser'
+  | 'selector'
   | 'object';
 
 export interface RigidObject {
@@ -68,11 +78,15 @@ export type FilterElement =
   | 'quartz'
   | 'iron'
   | 'copper'
+  | 'obsidian'
   | 'compost'
+  | 'fertilizer'
+  | 'dry_fertilizer'
   | 'molten_gold'
   | 'molten_quartz'
   | 'molten_iron'
   | 'molten_copper'
+  | 'molten_obsidian'
   | 'acid'
   | 'gas'
   | 'mud';
@@ -83,6 +97,29 @@ export type HopperMode = 'solid' | 'liquid' | 'gas' | 'sieve';
 export type EraseTarget = 'walls' | 'elements';
 
 export type ForgeShape = '2x3' | '4x4';
+
+export const DEFAULT_SIGN_FONT_SIZE = 3;
+export const MIN_SIGN_FONT_SIZE = 2;
+export const MAX_SIGN_FONT_SIZE = 16;
+
+export type ReducerWidth = 1 | 2 | 3 | 4;
+export type ReducerOrientation = 'vertical' | 'horizontal';
+
+export type PickedBlockConfig =
+  | { tool: 'wall' }
+  | { tool: 'terrain'; element: FilterElement }
+  | { tool: 'laser' }
+  | { tool: 'bomb' }
+  | { tool: 'conveyor'; filterElements: FilterElement[]; dir: -1 | 1 }
+  | { tool: 'sieve' }
+  | { tool: 'hopper'; mode: Exclude<HopperMode, 'sieve'> }
+  | { tool: 'emitter'; element: FilterElement | null }
+  | { tool: 'portal' }
+  | { tool: 'forge'; shape: ForgeShape; metal: ForgeMetal; dir: HopperDirection }
+  | { tool: 'sign' }
+  | { tool: 'gate'; open: boolean }
+  | { tool: 'reducer'; width: ReducerWidth; orient: ReducerOrientation }
+  | { tool: 'plant' };
 export type ForgeMetal = 'gold' | 'copper' | 'iron' | 'quartz';
 
 /** `w` × `h` del objeto que sale de la forja */
@@ -92,6 +129,12 @@ export const FORGE_SHAPES: Record<ForgeShape, { w: number; h: number; label: str
 };
 
 export type HopperDirection = 'up' | 'down' | 'left' | 'right';
+
+export interface HeldBreakdownItem {
+  label: string;
+  color: string;
+  count: number;
+}
 
 export interface SimStats {
   sandCount: number;
@@ -108,12 +151,16 @@ export interface SimStats {
   quartzCount: number;
   ironCount: number;
   copperCount: number;
+  obsidianCount: number;
   compostCount: number;
+  fertilizerCount: number;
+  dryFertilizerCount: number;
   mudCount: number;
   moltenGoldCount: number;
   moltenQuartzCount: number;
   moltenIronCount: number;
   moltenCopperCount: number;
+  moltenObsidianCount: number;
   acidCount: number;
   gasCount: number;
   wallCount: number;
@@ -124,7 +171,12 @@ export interface SimStats {
   filterCount: number;
   holeCount: number;
   portalCount: number;
+  signCount: number;
+  gateCount: number;
+  reducerCount: number;
+  plantCount: number;
   heldCount: number;
+  heldBreakdown: HeldBreakdownItem[];
 }
 
 export interface HoverInfo {

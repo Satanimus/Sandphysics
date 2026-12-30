@@ -1,10 +1,13 @@
-import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { Check, Copy, Move, Trash2, X } from 'lucide-react';
 import { encodeLevel, type LevelData } from '../sim/levelCodec';
 import {
   ACID,
   COAL,
   COMPOST,
   COPPER,
+  DRY_FERTILIZER,
+  FERTILIZER,
   GAS,
   GOLD,
   IRON,
@@ -14,8 +17,10 @@ import {
   MOLTEN_COPPER,
   MOLTEN_GOLD,
   MOLTEN_IRON,
+  MOLTEN_OBSIDIAN,
   MOLTEN_QUARTZ,
   MUD,
+  OBSIDIAN,
   OIL,
   QUARTZ,
   ROCK,
@@ -24,6 +29,7 @@ import {
   SNOW,
   STEAM,
   WATER,
+  type DefaultSignOverlay,
   type FixedTileSnapshot,
   type PaintableMat,
 } from '../sim/sandEngine';
@@ -36,6 +42,9 @@ import {
   type HoverInfo,
   type EraseTarget,
   type HopperMode,
+  type PickedBlockConfig,
+  type ReducerOrientation,
+  type ReducerWidth,
   type SimStats,
   type ToolMode,
 } from '../sim/types';
@@ -49,10 +58,13 @@ interface SandCanvasProps {
   emitterElement: FilterElement | null;
   terrainElement: FilterElement;
   hopperMode: HopperMode;
+  reducerWidth: ReducerWidth;
+  reducerOrientation: ReducerOrientation;
   forgeShape: ForgeShape;
   forgeMetal: ForgeMetal;
   eraseTargets: EraseTarget[];
   handSize: number;
+  handFilterElements: FilterElement[];
   eraserSize: number;
   objectWidth: number;
   objectHeight: number;
@@ -68,25 +80,31 @@ interface SandCanvasProps {
   undoToken: number;
   onZoomChange: (zoom: number) => void;
   onHopperDirection: (dir: HopperDirection) => void;
+  onReducerOrientation: (orient: ReducerOrientation) => void;
   onStats: (stats: SimStats) => void;
   onHoverInfo: (info: HoverInfo | null) => void;
   onFirstInteract: () => void;
   onUndoCountChange: (count: number) => void;
+  onPickStaticBlock?: (config: PickedBlockConfig) => void;
+  onEditSign?: (info: { tx: number; ty: number; text: string; fontSize: number }) => void;
   ioRef?: MutableRefObject<SandCanvasIO | null>;
 }
 
 export interface SandCanvasIO {
   exportText: () => string;
   importData: (data: LevelData, nextWidth: number, nextHeight: number) => void;
+  setSignText: (tx: number, ty: number, text: string, fontSize: number) => void;
 }
 
 interface TileDragAnchor {
   firstLeft: number;
   firstTop: number;
   anchorX: number;
+  anchorY: number;
   lastCol: number;
   lastRow: number;
   dir: -1 | 1;
+  reducerOrient?: ReducerOrientation;
   dirLocked: boolean;
   /** Eje del trazo: la otra coordenada queda fija hasta desviarse a propósito */
   axis?: 'h' | 'v';
@@ -117,7 +135,12 @@ type FixedTilePayload =
   | { kind: 'hopper'; left: number; top: number; prevLeft: number | null; prevTop: number | null; dir: HopperDirection; out?: HopperDirection; mode: HopperMode; rgb: readonly [number, number, number] }
   | { kind: 'hole'; left: number; top: number; mat: PaintableMat | null; rgb: readonly [number, number, number] }
   | { kind: 'laser'; left: number; top: number; rgb: readonly [number, number, number] }
+  | { kind: 'bomb'; left: number; top: number; rgb: readonly [number, number, number] }
   | { kind: 'portal'; left: number; top: number; rgb: readonly [number, number, number] }
+  | { kind: 'sign'; left: number; top: number; rgb: readonly [number, number, number] }
+  | { kind: 'gate'; left: number; top: number; open: boolean; rgb: readonly [number, number, number] }
+  | { kind: 'reducer'; left: number; top: number; width: ReducerWidth; orient: ReducerOrientation; strokeId: number; rgb: readonly [number, number, number] }
+  | { kind: 'plant'; left: number; top: number; creative: boolean; rgb: readonly [number, number, number] }
   | { kind: 'snapshot'; left: number; top: number; snapshot: FixedTileSnapshot; rgb: readonly [number, number, number] };
 
 type BuildStepPayload =
@@ -209,11 +232,15 @@ function toolToPaintMaterial(tool: ToolMode | null): PaintableMat | null {
   if (tool === 'quartz') return QUARTZ;
   if (tool === 'iron') return IRON;
   if (tool === 'copper') return COPPER;
+  if (tool === 'obsidian') return OBSIDIAN;
   if (tool === 'compost') return COMPOST;
+  if (tool === 'fertilizer') return FERTILIZER;
+  if (tool === 'dry_fertilizer') return DRY_FERTILIZER;
   if (tool === 'molten_gold') return MOLTEN_GOLD;
   if (tool === 'molten_quartz') return MOLTEN_QUARTZ;
   if (tool === 'molten_iron') return MOLTEN_IRON;
   if (tool === 'molten_copper') return MOLTEN_COPPER;
+  if (tool === 'molten_obsidian') return MOLTEN_OBSIDIAN;
   if (tool === 'mud') return MUD;
   if (tool === 'acid') return ACID;
   if (tool === 'gas') return GAS;
@@ -234,15 +261,137 @@ function filterElementToMat(el: FilterElement): PaintableMat {
   if (el === 'quartz') return QUARTZ;
   if (el === 'iron') return IRON;
   if (el === 'copper') return COPPER;
+  if (el === 'obsidian') return OBSIDIAN;
   if (el === 'compost') return COMPOST;
+  if (el === 'fertilizer') return FERTILIZER;
+  if (el === 'dry_fertilizer') return DRY_FERTILIZER;
   if (el === 'molten_gold') return MOLTEN_GOLD;
   if (el === 'molten_quartz') return MOLTEN_QUARTZ;
   if (el === 'molten_iron') return MOLTEN_IRON;
   if (el === 'molten_copper') return MOLTEN_COPPER;
+  if (el === 'molten_obsidian') return MOLTEN_OBSIDIAN;
   if (el === 'mud') return MUD;
   if (el === 'acid') return ACID;
   if (el === 'gas') return GAS;
   return SAND;
+}
+
+function matToFilterElement(mat: PaintableMat): FilterElement {
+  if (mat === WATER) return 'water';
+  if (mat === SNOW) return 'snow';
+  if (mat === LAVA) return 'lava';
+  if (mat === STEAM) return 'steam';
+  if (mat === OIL) return 'oil';
+  if (mat === MIX) return 'mix';
+  if (mat === LEAVES) return 'leaves';
+  if (mat === COAL) return 'coal';
+  if (mat === ROCK) return 'rock';
+  if (mat === GOLD) return 'gold';
+  if (mat === QUARTZ) return 'quartz';
+  if (mat === IRON) return 'iron';
+  if (mat === COPPER) return 'copper';
+  if (mat === OBSIDIAN) return 'obsidian';
+  if (mat === COMPOST) return 'compost';
+  if (mat === FERTILIZER) return 'fertilizer';
+  if (mat === DRY_FERTILIZER) return 'dry_fertilizer';
+  if (mat === MOLTEN_GOLD) return 'molten_gold';
+  if (mat === MOLTEN_QUARTZ) return 'molten_quartz';
+  if (mat === MOLTEN_IRON) return 'molten_iron';
+  if (mat === MOLTEN_COPPER) return 'molten_copper';
+  if (mat === MOLTEN_OBSIDIAN) return 'molten_obsidian';
+  if (mat === MUD) return 'mud';
+  if (mat === ACID) return 'acid';
+  if (mat === GAS) return 'gas';
+  return 'sand';
+}
+
+interface SelectorRect {
+  /** Inclusive top-left tile origin (multiple of TILE_SIZE) */
+  left: number;
+  top: number;
+  /** Inclusive bottom-right tile origin (width = right - left + TILE_SIZE) */
+  right: number;
+  bottom: number;
+}
+
+interface CapturedStaticBlock {
+  relX: number;
+  relY: number;
+  snapshot: FixedTileSnapshot;
+  rgb: readonly [number, number, number];
+}
+
+interface SelectorPending {
+  mode: 'copy' | 'move';
+  sourceRect: SelectorRect;
+  sourceBlocks: CapturedStaticBlock[];
+  destLeft: number;
+  destTop: number;
+  wTiles: number;
+  hTiles: number;
+  dragging: boolean;
+  grabOffsetX: number;
+  grabOffsetY: number;
+}
+
+interface SelectorState {
+  drawing: { startCol: number; startRow: number; curCol: number; curRow: number } | null;
+  selection: SelectorRect | null;
+  captured: CapturedStaticBlock[];
+  awaitingClick: 'copy' | 'move' | null;
+  pending: SelectorPending | null;
+  popupPos: { x: number; y: number } | null;
+  pointer: {
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startGx: number;
+    startGy: number;
+    moved: boolean;
+    kind: 'create_or_pick' | 'inside_sel' | 'outside_sel' | 'awaiting_place' | 'drag_pending';
+  } | null;
+}
+
+function createEmptySelectorState(): SelectorState {
+  return {
+    drawing: null,
+    selection: null,
+    captured: [],
+    awaitingClick: null,
+    pending: null,
+    popupPos: null,
+    pointer: null,
+  };
+}
+
+function snapshotToPickedConfig(snap: FixedTileSnapshot): PickedBlockConfig | null {
+  if (snap.kind === 'empty') return null;
+  if (snap.kind === 'wall') return { tool: 'wall' };
+  if (snap.kind === 'terrain') return { tool: 'terrain', element: matToFilterElement(snap.mat) };
+  if (snap.kind === 'laser') return { tool: 'laser' };
+  if (snap.kind === 'bomb') return { tool: 'bomb' };
+  if (snap.kind === 'conveyor') return { tool: 'conveyor', filterElements: [], dir: snap.dir };
+  if (snap.kind === 'filter') {
+    return {
+      tool: 'conveyor',
+      filterElements: snap.filterMats.map(matToFilterElement),
+      dir: snap.dir,
+    };
+  }
+  if (snap.kind === 'hopper') {
+    if (snap.mode === 'sieve') return { tool: 'sieve' };
+    return { tool: 'hopper', mode: snap.mode };
+  }
+  if (snap.kind === 'hole') {
+    return { tool: 'emitter', element: snap.mat === null ? null : matToFilterElement(snap.mat) };
+  }
+  if (snap.kind === 'portal') return { tool: 'portal' };
+  if (snap.kind === 'forge') return { tool: 'forge', shape: snap.shape, metal: snap.metal, dir: snap.dir };
+  if (snap.kind === 'sign') return { tool: 'sign' };
+  if (snap.kind === 'gate') return { tool: 'gate', open: snap.open };
+  if (snap.kind === 'reducer') return { tool: 'reducer', width: snap.width, orient: snap.orient };
+  if (snap.kind === 'plant') return { tool: 'plant' };
+  return null;
 }
 
 const FILTER_PREVIEW_COLOR: Record<FilterElement, string> = {
@@ -260,11 +409,15 @@ const FILTER_PREVIEW_COLOR: Record<FilterElement, string> = {
   quartz: 'rgba(232, 224, 244, 0.32)',
   iron: 'rgba(152, 162, 176, 0.34)',
   copper: 'rgba(212, 128, 72, 0.32)',
+  obsidian: 'rgba(62, 24, 30, 0.5)',
   compost: 'rgba(34, 78, 30, 0.35)',
+  fertilizer: 'rgba(90, 62, 34, 0.38)',
+  dry_fertilizer: 'rgba(166, 140, 106, 0.36)',
   molten_gold: 'rgba(255, 214, 64, 0.34)',
   molten_quartz: 'rgba(244, 184, 204, 0.34)',
   molten_iron: 'rgba(168, 72, 38, 0.36)',
   molten_copper: 'rgba(255, 194, 128, 0.34)',
+  molten_obsidian: 'rgba(168, 38, 34, 0.38)',
   mud: 'rgba(118, 80, 48, 0.35)',
   acid: 'rgba(176, 222, 44, 0.3)',
   gas: 'rgba(206, 214, 96, 0.22)',
@@ -294,11 +447,15 @@ const MAT_PREVIEW_RGB: Record<PaintableMat, readonly [number, number, number]> =
   [QUARTZ]: [232, 224, 244],
   [IRON]: [152, 162, 176],
   [COPPER]: [212, 128, 72],
+  [OBSIDIAN]: [56, 24, 30],
   [COMPOST]: [43, 94, 36],
+  [FERTILIZER]: [90, 62, 34],
+  [DRY_FERTILIZER]: [166, 140, 106],
   [MOLTEN_GOLD]: [255, 214, 64],
   [MOLTEN_QUARTZ]: [244, 184, 204],
   [MOLTEN_IRON]: [168, 72, 38],
   [MOLTEN_COPPER]: [255, 194, 128],
+  [MOLTEN_OBSIDIAN]: [152, 34, 34],
   [MUD]: [118, 80, 48],
   [ACID]: [176, 222, 44],
   [GAS]: [206, 214, 96],
@@ -311,7 +468,10 @@ function isTileCopyTool(t: ToolMode | null): boolean {
     t === 'conveyor' ||
     t === 'hopper' ||
     t === 'sieve' ||
-    t === 'emitter'
+    t === 'emitter' ||
+    t === 'gate' ||
+    t === 'reducer' ||
+    t === 'plant'
   );
 }
 
@@ -323,6 +483,7 @@ function snapshotPreviewRgb(snap: FixedTileSnapshot): readonly [number, number, 
   if (snap.kind === 'wall') return [175, 168, 158];
   if (snap.kind === 'terrain') return MAT_PREVIEW_RGB[snap.mat];
   if (snap.kind === 'laser') return [235, 96, 96];
+  if (snap.kind === 'bomb') return [235, 118, 56];
   if (snap.kind === 'conveyor') return [156, 162, 172];
   if (snap.kind === 'filter') return snap.filterMats.length > 0 ? MAT_PREVIEW_RGB[snap.filterMats[0]] : [156, 162, 172];
   if (snap.kind === 'hopper') {
@@ -331,6 +492,11 @@ function snapshotPreviewRgb(snap: FixedTileSnapshot): readonly [number, number, 
   }
   if (snap.kind === 'hole') return snap.mat === null ? [242, 242, 240] : MAT_PREVIEW_RGB[snap.mat];
   if (snap.kind === 'portal') return snap.side === 'b' ? [239, 68, 68] : [59, 130, 246];
+  if (snap.kind === 'forge') return [172, 162, 172];
+  if (snap.kind === 'sign') return [147, 51, 234];
+  if (snap.kind === 'gate') return snap.open ? [46, 210, 108] : [220, 48, 48];
+  if (snap.kind === 'reducer') return [114, 168, 198];
+  if (snap.kind === 'plant') return [74, 152, 62];
   return [175, 168, 158];
 }
 
@@ -339,6 +505,7 @@ function snapshotsEqual(a: FixedTileSnapshot, b: FixedTileSnapshot): boolean {
   if (a.kind === 'empty' || a.kind === 'wall') return true;
   if (a.kind === 'terrain' && b.kind === 'terrain') return a.mat === b.mat;
   if (a.kind === 'laser' && b.kind === 'laser') return a.angle === b.angle && a.on === b.on;
+  if (a.kind === 'bomb' && b.kind === 'bomb') return a.armed === b.armed;
   if (a.kind === 'conveyor' && b.kind === 'conveyor') return a.dir === b.dir;
   if (a.kind === 'filter' && b.kind === 'filter') {
     return a.dir === b.dir && a.filterMats.length === b.filterMats.length && a.filterMats.every((m, idx) => m === b.filterMats[idx]);
@@ -346,7 +513,152 @@ function snapshotsEqual(a: FixedTileSnapshot, b: FixedTileSnapshot): boolean {
   if (a.kind === 'hopper' && b.kind === 'hopper') return a.dir === b.dir && a.out === b.out && a.mode === b.mode;
   if (a.kind === 'hole' && b.kind === 'hole') return a.mat === b.mat;
   if (a.kind === 'portal' && b.kind === 'portal') return a.side === b.side;
+  if (a.kind === 'sign' && b.kind === 'sign') return a.text === b.text && a.fontSize === b.fontSize;
+  if (a.kind === 'gate' && b.kind === 'gate') return a.open === b.open;
+  if (a.kind === 'reducer' && b.kind === 'reducer') return a.width === b.width && a.orient === b.orient;
+  if (a.kind === 'plant' && b.kind === 'plant') {
+    return a.creative === b.creative && a.segment === b.segment && a.leavesSpawned === b.leavesSpawned && a.spawnedMix === b.spawnedMix;
+  }
+  if (a.kind === 'forge' && b.kind === 'forge') {
+    return (
+      a.dir === b.dir &&
+      a.shape === b.shape &&
+      a.metal === b.metal &&
+      a.count === b.count &&
+      a.isOrigin === b.isOrigin
+    );
+  }
   return false;
+}
+
+const SIGN_FONT_STACK = 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const SIGN_MEASURE_SCALE = 10;
+
+function computeWorldSignLines(ctx: CanvasRenderingContext2D, ov: DefaultSignOverlay): string[] {
+  const padX = Math.min(0.45, ov.innerW * 0.08);
+  const padY = Math.min(0.2, ov.innerH * 0.05);
+  const availW = Math.max(0.1, ov.innerW - padX * 2);
+  const availH = Math.max(0.1, ov.innerH - padY * 2);
+
+  const lineStep = ov.fontSize * 1.15;
+  const inkH = ov.fontSize * 0.8;
+  const maxLines = availH >= inkH ? 1 + Math.floor((availH - inkH + 0.05) / lineStep) : 0;
+  if (maxLines <= 0) return [];
+
+  ctx.font = `600 ${ov.fontSize * SIGN_MEASURE_SCALE}px ${SIGN_FONT_STACK}`;
+  const measureWorld = (str: string) => ctx.measureText(str).width / SIGN_MEASURE_SCALE;
+
+  const paragraphs = ov.text.replace(/\r\n?/g, '\n').split('\n');
+  const lines: string[] = [];
+
+  for (const para of paragraphs) {
+    if (lines.length >= maxLines) break;
+    const trimmed = para.replace(/\s+/g, ' ').trim();
+    if (!trimmed) {
+      lines.push('');
+      continue;
+    }
+    const words = trimmed.split(' ');
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (measureWorld(candidate) <= availW) {
+        current = candidate;
+      } else {
+        if (current) {
+          lines.push(current);
+          if (lines.length >= maxLines) {
+            current = '';
+            break;
+          }
+          current = '';
+        }
+        if (measureWorld(word) <= availW) {
+          current = word;
+        } else {
+          let chunk = '';
+          for (const ch of word) {
+            const nextChunk = chunk + ch;
+            if (measureWorld(nextChunk) <= availW) {
+              chunk = nextChunk;
+            } else {
+              if (chunk) {
+                lines.push(chunk);
+                if (lines.length >= maxLines) {
+                  chunk = '';
+                  break;
+                }
+              }
+              if (measureWorld(ch) <= availW) {
+                chunk = ch;
+              } else {
+                chunk = '';
+                break;
+              }
+            }
+          }
+          if (chunk && lines.length < maxLines) current = chunk;
+          if (lines.length >= maxLines) {
+            current = '';
+            break;
+          }
+        }
+      }
+    }
+    if (current && lines.length < maxLines) lines.push(current);
+  }
+
+  return lines.slice(0, maxLines);
+}
+
+function drawDefaultSignTexts(
+  ctx: CanvasRenderingContext2D,
+  overlays: ReadonlyArray<DefaultSignOverlay>,
+  layouts: ReadonlyArray<string[]>,
+  panX: number,
+  panY: number,
+  sx: number,
+  sy: number,
+  cw: number,
+  ch: number
+): void {
+  const scale = Math.min(sx, sy);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f5f0fb';
+
+  for (let i = 0; i < overlays.length; i++) {
+    const ov = overlays[i];
+    const visibleLines = layouts[i];
+    if (!visibleLines || visibleLines.length === 0) continue;
+
+    const rx = (ov.innerLeft - panX) * sx;
+    const ry = (ov.innerTop - panY) * sy;
+    const rw = ov.innerW * sx;
+    const rh = ov.innerH * sy;
+    if (rx + rw < 0 || rx > cw || ry + rh < 0 || ry > ch || rw < 2 || rh < 2) continue;
+
+    const screenFontSize = ov.fontSize * scale;
+    const lineStep = ov.fontSize * 1.15;
+    const totalGridH = visibleLines.length * lineStep;
+    const startGridY = ov.innerTop + (ov.innerH - totalGridH) * 0.5 + lineStep * 0.5;
+    const centerX = (ov.innerLeft + ov.innerW * 0.5 - panX) * sx;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rx, ry, rw, rh);
+    ctx.clip();
+    ctx.font = `600 ${screenFontSize}px ${SIGN_FONT_STACK}`;
+    for (let li = 0; li < visibleLines.length; li++) {
+      if (!visibleLines[li]) continue;
+      const py = (startGridY + li * lineStep - panY) * sy;
+      ctx.fillText(visibleLines[li], centerX, py);
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
 }
 
 export function SandCanvas({
@@ -357,10 +669,13 @@ export function SandCanvas({
   emitterElement,
   terrainElement,
   hopperMode,
+  reducerWidth,
+  reducerOrientation,
   forgeShape,
   forgeMetal,
   eraseTargets,
   handSize,
+  handFilterElements,
   eraserSize,
   objectWidth,
   objectHeight,
@@ -376,19 +691,47 @@ export function SandCanvas({
   undoToken,
   onZoomChange,
   onHopperDirection,
+  onReducerOrientation,
   onStats,
   onHoverInfo,
   onFirstInteract,
   onUndoCountChange,
+  onPickStaticBlock,
+  onEditSign,
   ioRef,
 }: SandCanvasProps) {
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const confirmBarRef = useRef<HTMLDivElement | null>(null);
+  const selectorRef = useRef<SelectorState>(createEmptySelectorState());
+  const selectorActionsRef = useRef<{
+    deleteSelection: () => void;
+    chooseAction: (mode: 'copy' | 'move') => void;
+    cancelAll: () => void;
+    confirmPending: () => void;
+    cancelPending: () => void;
+  } | null>(null);
+  const [selectorUi, setSelectorUi] = useState<{
+    popup: { x: number; y: number } | null;
+    awaiting: 'copy' | 'move' | null;
+    pendingMode: 'copy' | 'move' | null;
+    blockCount: number;
+  }>({ popup: null, awaiting: null, pendingMode: null, blockCount: 0 });
+  const syncSelectorUi = useCallback(() => {
+    const s = selectorRef.current;
+    setSelectorUi({
+      popup: s.popupPos,
+      awaiting: s.awaitingClick,
+      pendingMode: s.pending ? s.pending.mode : null,
+      blockCount: s.captured.length,
+    });
+  }, []);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
   const slimeOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<SandEngine | null>(null);
   const lastConveyorDirRef = useRef<-1 | 1>(1);
   const lastForgeDirRef = useRef<HopperDirection>('right');
   const lastHopperDirRef = useRef<HopperDirection>('up');
+  const lastReducerOrientRef = useRef<ReducerOrientation>(reducerOrientation);
   const nextStrokeIdRef = useRef(1);
   const nextActionIdRef = useRef(1);
 
@@ -409,6 +752,11 @@ export function SandCanvas({
     timerId: number;
   } | null>(null);
   const laserDragRef = useRef<{ pointerId: number; key: string; startX: number; startY: number; moved: boolean; created: boolean } | null>(null);
+  const signPressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; tx: number; ty: number; text: string; fontSize: number; isTouch: boolean } | null>(null);
+  const signDragRef = useRef<{ pointerId: number; startLeft: number; startTop: number; curLeft: number; curTop: number } | null>(null);
+  const gatePressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; key: string; tx: number; ty: number; isTouch: boolean } | null>(null);
+  const reducerPressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; key: string; tx: number; ty: number; isTouch: boolean } | null>(null);
+  const eraseStrokeSkipSignsRef = useRef(new WeakMap<UndoAction, Set<string>>());
   const slimeDragRef = useRef<{ pointerId: number } | null>(null);
   const pinchRef = useRef<{
     startDist: number;
@@ -422,6 +770,11 @@ export function SandCanvas({
     anchorGy: number;
   } | null>(null);
 
+  const handAllowedMats = useMemo(
+    () => new Set<number>(handFilterElements.map(filterElementToMat)),
+    [handFilterElements]
+  );
+
   const propsRef = useRef({
     gridWidth,
     gridHeight,
@@ -430,10 +783,13 @@ export function SandCanvas({
     emitterElement,
     terrainElement,
     hopperMode,
+    reducerWidth,
+    reducerOrientation,
     forgeShape,
     forgeMetal,
     eraseTargets,
     handSize,
+    handAllowedMats,
     eraserSize,
     objectWidth,
     objectHeight,
@@ -445,10 +801,13 @@ export function SandCanvas({
     slimeActive,
     onZoomChange,
     onHopperDirection,
+    onReducerOrientation,
     onStats,
     onHoverInfo,
     onFirstInteract,
     onUndoCountChange,
+    onPickStaticBlock,
+    onEditSign,
   });
   propsRef.current = {
     gridWidth,
@@ -458,10 +817,13 @@ export function SandCanvas({
     emitterElement,
     terrainElement,
     hopperMode,
+    reducerWidth,
+    reducerOrientation,
     forgeShape,
     forgeMetal,
     eraseTargets,
     handSize,
+    handAllowedMats,
     eraserSize,
     objectWidth,
     objectHeight,
@@ -473,11 +835,18 @@ export function SandCanvas({
     slimeActive,
     onZoomChange,
     onHopperDirection,
+    onReducerOrientation,
     onStats,
     onHoverInfo,
     onFirstInteract,
     onUndoCountChange,
+    onPickStaticBlock,
+    onEditSign,
   };
+
+  useEffect(() => {
+    lastReducerOrientRef.current = reducerOrientation;
+  }, [reducerOrientation]);
 
   const syncUndoCount = () => {
     const next = undoStackRef.current.length;
@@ -668,11 +1037,25 @@ export function SandCanvas({
       if (tool !== 'drill') {
         engine?.releaseSlimeHold();
       }
-      if (tool !== 'wall' && tool !== 'conveyor' && tool !== 'hopper' && tool !== 'sieve' && tool !== 'emitter' && tool !== 'portal' && tool !== 'forge') {
+      if (tool !== 'wall' && tool !== 'conveyor' && tool !== 'hopper' && tool !== 'sieve' && tool !== 'emitter' && tool !== 'portal' && tool !== 'forge' && tool !== 'gate' && tool !== 'reducer' && tool !== 'plant') {
         p.tileAnchor = null;
       }
     }
-  }, [tool]);
+    if (tool !== 'selector') {
+      selectorRef.current = createEmptySelectorState();
+      syncSelectorUi();
+    }
+    if (tool !== 'sign') {
+      signPressRef.current = null;
+      signDragRef.current = null;
+    }
+    if (tool !== 'gate') {
+      gatePressRef.current = null;
+    }
+    if (tool !== 'reducer') {
+      reducerPressRef.current = null;
+    }
+  }, [tool, syncSelectorUi]);
 
   // Clear entire canvas when resetToken increments
   const lastResetTokenRef = useRef(resetToken);
@@ -689,6 +1072,12 @@ export function SandCanvas({
     buildQueueRef.current = [];
     waitingTilesRef.current.clear();
     undoStackRef.current = [];
+    selectorRef.current = createEmptySelectorState();
+    signPressRef.current = null;
+    signDragRef.current = null;
+    gatePressRef.current = null;
+    reducerPressRef.current = null;
+    syncSelectorUi();
     syncUndoCount();
     pointerRef.current.active = false;
     pointerRef.current.pointerId = null;
@@ -731,7 +1120,20 @@ export function SandCanvas({
 
       if (rec.before.kind === 'empty') {
         engine.clearFixedTilePreserveElements(rec.tx, rec.ty);
-      } else if (engine.hasLooseParticlesInTile(rec.tx, rec.ty)) {
+      } else if (
+        rec.before.kind === 'forge' &&
+        rec.before.isOrigin &&
+        engine.hasLooseParticlesInForge(rec.tx, rec.ty)
+      ) {
+        waitingTilesRef.current.set(key, {
+          kind: 'snapshot',
+          left: rec.tx,
+          top: rec.ty,
+          snapshot: rec.before,
+          rgb: snapshotPreviewRgb(rec.before),
+          actionId: null,
+        });
+      } else if (rec.before.kind !== 'forge' && engine.hasLooseParticlesInTile(rec.tx, rec.ty)) {
         waitingTilesRef.current.set(key, {
           kind: 'snapshot',
           left: rec.tx,
@@ -790,9 +1192,18 @@ export function SandCanvas({
     const offscreen = document.createElement('canvas');
     offscreen.width = engine.width;
     offscreen.height = engine.height;
-    const offCtx = offscreen.getContext('2d', { alpha: false });
+    const offCtx = offscreen.getContext('2d', { alpha: true });
     if (!offCtx) return;
     offscreenRef.current = offscreen;
+
+    const signOffscreen = document.createElement('canvas');
+    signOffscreen.width = engine.width;
+    signOffscreen.height = engine.height;
+    const signOffCtx = signOffscreen.getContext('2d', { alpha: true });
+    if (!signOffCtx) return;
+    let lastSignVer = -1;
+    let cachedLayoutVer = -1;
+    let cachedSignLayouts: string[][] = [];
 
     const slimeOverlay = document.createElement('canvas');
     slimeOverlay.width = engine.width;
@@ -816,6 +1227,8 @@ export function SandCanvas({
           buildQueueRef.current = [];
           waitingTilesRef.current.clear();
           undoStackRef.current = [];
+          signPressRef.current = null;
+          signDragRef.current = null;
           syncUndoCount();
           pointerRef.current.active = false;
           pointerRef.current.pointerId = null;
@@ -841,6 +1254,11 @@ export function SandCanvas({
           interactedRef.current = true;
           propsRef.current.onFirstInteract();
           propsRef.current.onStats(engine.getStats());
+        },
+        setSignText: (tx: number, ty: number, text: string, fontSize: number) => {
+          if (engine.setSignClusterText(tx, ty, text, fontSize)) {
+            propsRef.current.onStats(engine.getStats());
+          }
         },
       };
     }
@@ -896,8 +1314,37 @@ export function SandCanvas({
 
     const syncCursor = () => {
       const p = pointerRef.current;
+      const sel = selectorRef.current;
       if (panDragRef.current) {
         displayCanvas.style.cursor = 'grabbing';
+      } else if (propsRef.current.tool === 'selector') {
+        if (sel.pending?.dragging || sel.pointer?.kind === 'drag_pending' || sel.pointer?.kind === 'inside_sel') {
+          displayCanvas.style.cursor = 'grabbing';
+        } else if (sel.awaitingClick) {
+          displayCanvas.style.cursor = 'crosshair';
+        } else if (p.inside && p.gridX !== null && p.gridY !== null) {
+          const box = sel.pending
+            ? {
+                left: sel.pending.destLeft,
+                top: sel.pending.destTop,
+                right: sel.pending.destLeft + sel.pending.wTiles - TILE_SIZE,
+                bottom: sel.pending.destTop + sel.pending.hTiles - TILE_SIZE,
+              }
+            : sel.selection;
+          if (
+            box &&
+            p.gridX >= box.left &&
+            p.gridX < box.right + TILE_SIZE &&
+            p.gridY >= box.top &&
+            p.gridY < box.bottom + TILE_SIZE
+          ) {
+            displayCanvas.style.cursor = 'grab';
+          } else {
+            displayCanvas.style.cursor = 'crosshair';
+          }
+        } else {
+          displayCanvas.style.cursor = 'default';
+        }
       } else if (propsRef.current.tool === null) {
         displayCanvas.style.cursor = viewRef.current.zoom > 1.01 && (p.inside || p.active) ? 'grab' : 'default';
       } else {
@@ -958,6 +1405,7 @@ export function SandCanvas({
       p.eraseAction = null;
       p.vx = 0;
       p.vy = 0;
+      signDragRef.current = null;
     };
 
     const clearPendingTouch = () => {
@@ -1008,8 +1456,18 @@ export function SandCanvas({
         engine.placeHoleTile(step.left, step.top, step.mat);
       } else if (step.kind === 'laser') {
         engine.placeLaserTile(step.left, step.top);
+      } else if (step.kind === 'bomb') {
+        engine.placeBombTile(step.left, step.top);
       } else if (step.kind === 'portal') {
         engine.placePortalTile(step.left, step.top);
+      } else if (step.kind === 'sign') {
+        engine.placeSignTile(step.left, step.top);
+      } else if (step.kind === 'gate') {
+        engine.placeGateTile(step.left, step.top, step.open);
+      } else if (step.kind === 'reducer') {
+        engine.placeReducerTile(step.left, step.top, step.width, step.orient);
+      } else if (step.kind === 'plant') {
+        engine.placePlantTile(step.left, step.top, step.creative);
       } else if (step.kind === 'snapshot') {
         engine.restoreFixedTileSnapshot(step.snapshot);
       }
@@ -1026,8 +1484,17 @@ export function SandCanvas({
       }
 
       const key = `${step.left},${step.top}`;
-      // La tolva es transparente y no ocupa espacio: se crea aunque haya partículas u objetos
-      if (step.kind !== 'hopper' && engine.hasLooseParticlesInTile(step.left, step.top)) {
+      const isForgeSnap = step.kind === 'snapshot' && step.snapshot.kind === 'forge';
+      const isSignStep = step.kind === 'sign' || (step.kind === 'snapshot' && step.snapshot.kind === 'sign');
+      // La tolva y el cartel en fondo son transparentes: se crean aunque haya partículas u objetos
+      const isTransparentTile =
+        step.kind === 'hopper' ||
+        isSignStep ||
+        (step.kind === 'snapshot' && step.snapshot.kind === 'hopper');
+      const blockedByParticles = isForgeSnap
+        ? engine.hasLooseParticlesInForge(step.left, step.top)
+        : !isTransparentTile && engine.hasLooseParticlesInTile(step.left, step.top);
+      if (blockedByParticles) {
         waitingTilesRef.current.set(key, { ...step });
         return false;
       }
@@ -1042,8 +1509,8 @@ export function SandCanvas({
           ? engine.getFixedTileSnapshot(step.prevLeft, step.prevTop)
           : null;
 
-      // La forja reemplazada suelta su metal después, para no ocupar el sitio del bloque nuevo
-      const forge = engine.detachForgeAt(step.left, step.top);
+      // La forja reemplazada suelta su metal después, para no ocupar el sitio del bloque nuevo (el cartel en fondo no la toca)
+      const forge = isForgeSnap || isSignStep ? null : engine.detachForgeAt(step.left, step.top);
       applyFixedPayloadImmediate(step);
       if (forge) engine.spillForge(forge);
 
@@ -1130,7 +1597,15 @@ export function SandCanvas({
         void phaseY;
       }
 
-      engine.eraseSquare(left, top, s);
+      let skipSignKeys: Set<string> | undefined;
+      if (wallsEnabled && eraseAction) {
+        skipSignKeys = eraseStrokeSkipSignsRef.current.get(eraseAction);
+        if (!skipSignKeys) {
+          skipSignKeys = new Set<string>();
+          eraseStrokeSkipSignsRef.current.set(eraseAction, skipSignKeys);
+        }
+      }
+      engine.eraseSquare(left, top, s, skipSignKeys);
 
       if (wallsEnabled && eraseAction && preSnapshots.size > 0) {
         for (const [key, item] of preSnapshots) {
@@ -1187,7 +1662,7 @@ export function SandCanvas({
         const { left, top } = SandEngine.getSquareOrigin(startPx, startPy, TILE_SIZE);
         seenKeys.add(`${left},${top}`);
         steps.push({ kind: 'element', mat: paintMat, left, top, rgb: MAT_PREVIEW_RGB[paintMat] });
-      } else if (activeTool === 'wall' || activeTool === 'terrain') {
+      } else if (activeTool === 'wall' || activeTool === 'terrain' || activeTool === 'gate' || activeTool === 'plant') {
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         const col = origin.left / TILE_SIZE;
@@ -1196,6 +1671,7 @@ export function SandCanvas({
           firstLeft: origin.left,
           firstTop: origin.top,
           anchorX: clampedX,
+          anchorY: clampedY,
           lastCol: col,
           lastRow: row,
           dir: 1,
@@ -1205,9 +1681,41 @@ export function SandCanvas({
         if (activeTool === 'terrain') {
           const terrainMat = filterElementToMat(propsRef.current.terrainElement);
           steps.push({ kind: 'terrain', left: origin.left, top: origin.top, terrainMat, rgb: MAT_PREVIEW_RGB[terrainMat], actionId });
+        } else if (activeTool === 'gate') {
+          steps.push({ kind: 'gate', left: origin.left, top: origin.top, open: false, rgb: [220, 48, 48], actionId });
+        } else if (activeTool === 'plant') {
+          steps.push({ kind: 'plant', left: origin.left, top: origin.top, creative: true, rgb: [74, 152, 62], actionId });
         } else {
           steps.push({ kind: 'wall', left: origin.left, top: origin.top, rgb: [175, 168, 158], actionId });
         }
+      } else if (activeTool === 'reducer') {
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
+        const col = origin.left / TILE_SIZE;
+        const row = (origin.top - phaseY) / TILE_SIZE;
+        const orient = lastReducerOrientRef.current;
+        tileAnchor = {
+          firstLeft: origin.left,
+          firstTop: origin.top,
+          anchorX: clampedX,
+          anchorY: clampedY,
+          lastCol: col,
+          lastRow: row,
+          dir: 1,
+          reducerOrient: orient,
+          dirLocked: false,
+        };
+        seenKeys.add(`${origin.left},${origin.top}`);
+        steps.push({
+          kind: 'reducer',
+          left: origin.left,
+          top: origin.top,
+          width: propsRef.current.reducerWidth,
+          orient,
+          strokeId,
+          rgb: [114, 168, 198],
+          actionId,
+        });
       } else if (activeTool === 'conveyor') {
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
@@ -1218,6 +1726,7 @@ export function SandCanvas({
           firstLeft: origin.left,
           firstTop: origin.top,
           anchorX: clampedX,
+          anchorY: clampedY,
           lastCol: col,
           lastRow: row,
           dir,
@@ -1244,6 +1753,7 @@ export function SandCanvas({
           firstLeft: origin.left,
           firstTop: origin.top,
           anchorX: clampedX,
+          anchorY: clampedY,
           lastCol: col,
           lastRow: row,
           dir: 1,
@@ -1270,6 +1780,7 @@ export function SandCanvas({
           firstLeft: origin.left,
           firstTop: origin.top,
           anchorX: clampedX,
+          anchorY: clampedY,
           lastCol: 0,
           lastRow: 0,
           dir: 1,
@@ -1283,6 +1794,7 @@ export function SandCanvas({
           firstLeft: origin.left,
           firstTop: origin.top,
           anchorX: clampedX,
+          anchorY: clampedY,
           lastCol: origin.left / TILE_SIZE,
           lastRow: (origin.top - phaseY) / TILE_SIZE,
           dir: 1,
@@ -1299,6 +1811,31 @@ export function SandCanvas({
           rgb: mat === null ? [242, 242, 240] : MAT_PREVIEW_RGB[mat],
           actionId,
         });
+      } else if (activeTool === 'sign') {
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
+        const col = origin.left / TILE_SIZE;
+        const row = (origin.top - phaseY) / TILE_SIZE;
+        seenKeys.add(`${origin.left},${origin.top}`);
+        steps.push({
+          kind: 'sign',
+          left: origin.left,
+          top: origin.top,
+          rgb: [147, 51, 234],
+          actionId,
+        });
+        return {
+          strokeId,
+          actionId,
+          tool: activeTool,
+          startClientX: clientX,
+          startClientY: clientY,
+          lastStampX: col,
+          lastStampY: row,
+          tileAnchor: null,
+          steps,
+          seenKeys,
+        };
       }
 
       return {
@@ -1377,7 +1914,7 @@ export function SandCanvas({
           session.seenKeys.add(key);
           targetQueue.push({ kind: 'element', mat: paintMat, left, top, rgb: MAT_PREVIEW_RGB[paintMat] });
         });
-      } else if ((activeTool === 'wall' || activeTool === 'terrain') && session.tileAnchor) {
+      } else if ((activeTool === 'wall' || activeTool === 'terrain' || activeTool === 'gate' || activeTool === 'plant') && session.tileAnchor) {
         const anchor = session.tileAnchor;
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const targetCol = Math.floor(clampedX / TILE_SIZE);
@@ -1393,9 +1930,82 @@ export function SandCanvas({
             if (activeTool === 'terrain') {
               const terrainMat = filterElementToMat(propsRef.current.terrainElement);
               targetQueue.push({ kind: 'terrain', left, top, terrainMat, rgb: MAT_PREVIEW_RGB[terrainMat], actionId: session.actionId });
+            } else if (activeTool === 'gate') {
+              targetQueue.push({ kind: 'gate', left, top, open: false, rgb: [220, 48, 48], actionId: session.actionId });
+            } else if (activeTool === 'plant') {
+              targetQueue.push({ kind: 'plant', left, top, creative: true, rgb: [74, 152, 62], actionId: session.actionId });
             } else {
               targetQueue.push({ kind: 'wall', left, top, rgb: [175, 168, 158], actionId: session.actionId });
             }
+          });
+          anchor.lastCol = targetCol;
+          anchor.lastRow = targetRow;
+        }
+      } else if (activeTool === 'reducer' && session.tileAnchor) {
+        const anchor = session.tileAnchor;
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const syncReducerOrient = (nextOrient: ReducerOrientation) => {
+          for (const s of session.steps) {
+            if (s.kind === 'reducer' && s.strokeId === session.strokeId) s.orient = nextOrient;
+          }
+          for (const s of buildQueueRef.current) {
+            if (s.kind === 'reducer' && s.strokeId === session.strokeId) s.orient = nextOrient;
+          }
+          for (const w of waitingTilesRef.current.values()) {
+            if (w.kind === 'reducer' && w.strokeId === session.strokeId) w.orient = nextOrient;
+          }
+        };
+        const dx = clampedX - anchor.anchorX;
+        const dy = clampedY - anchor.anchorY;
+        if (!anchor.dirLocked && Math.hypot(dx, dy) >= 2) {
+          const nextOrient: ReducerOrientation = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
+          anchor.reducerOrient = nextOrient;
+          anchor.dirLocked = true;
+          lastReducerOrientRef.current = nextOrient;
+          propsRef.current.onReducerOrientation(nextOrient);
+          syncReducerOrient(nextOrient);
+          if (session.steps.some((s) => s.kind === 'reducer' && s.strokeId === session.strokeId)) {
+            engine.setReducerOrientation(anchor.firstLeft, anchor.firstTop, nextOrient);
+          }
+        }
+        const targetCol = Math.floor(clampedX / TILE_SIZE);
+        const targetRow = Math.floor((clampedY - phaseY) / TILE_SIZE);
+        if (targetCol !== anchor.lastCol || targetRow !== anchor.lastRow) {
+          const stepOrient: ReducerOrientation =
+            anchor.axis === 'h'
+              ? 'horizontal'
+              : anchor.axis === 'v'
+                ? 'vertical'
+                : Math.abs(targetCol - anchor.lastCol) >= Math.abs(targetRow - anchor.lastRow)
+                  ? 'horizontal'
+                  : 'vertical';
+          if (!anchor.dirLocked) {
+            anchor.dirLocked = true;
+            syncReducerOrient(stepOrient);
+            if (session.steps.some((s) => s.kind === 'reducer' && s.strokeId === session.strokeId)) {
+              engine.setReducerOrientation(anchor.firstLeft, anchor.firstTop, stepOrient);
+            }
+          }
+          anchor.reducerOrient = stepOrient;
+          lastReducerOrientRef.current = stepOrient;
+          propsRef.current.onReducerOrientation(stepOrient);
+          walkGridLine(anchor.lastCol, anchor.lastRow, targetCol, targetRow, (col, row) => {
+            if (col === anchor.lastCol && row === anchor.lastRow) return;
+            const left = col * TILE_SIZE;
+            const top = row * TILE_SIZE + phaseY;
+            const key = `${left},${top}`;
+            if (session.seenKeys.has(key)) return;
+            session.seenKeys.add(key);
+            targetQueue.push({
+              kind: 'reducer',
+              left,
+              top,
+              width: propsRef.current.reducerWidth,
+              orient: stepOrient,
+              strokeId: session.strokeId,
+              rgb: [114, 168, 198],
+              actionId: session.actionId,
+            });
           });
           anchor.lastCol = targetCol;
           anchor.lastRow = targetRow;
@@ -1529,12 +2139,509 @@ export function SandCanvas({
           anchor.lastCol = targetCol;
           anchor.lastRow = targetRow;
         }
+      } else if (activeTool === 'sign') {
+        const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+        const targetCol = Math.floor(clampedX / TILE_SIZE);
+        const targetRow = Math.floor((clampedY - phaseY) / TILE_SIZE);
+        if (targetCol !== session.lastStampX || targetRow !== session.lastStampY) {
+          walkGridLine(session.lastStampX, session.lastStampY, targetCol, targetRow, (col, row) => {
+            const left = col * TILE_SIZE;
+            const top = row * TILE_SIZE + phaseY;
+            const key = `${left},${top}`;
+            if (session.seenKeys.has(key)) return;
+            session.seenKeys.add(key);
+            targetQueue.push({
+              kind: 'sign',
+              left,
+              top,
+              rgb: [147, 51, 234],
+              actionId: session.actionId,
+            });
+          });
+          session.lastStampX = targetCol;
+          session.lastStampY = targetRow;
+        }
       }
+    };
+
+    const snapTileOrigin = (gx: number, gy: number) => SandEngine.getTileOrigin(gx, gy, engine.height);
+
+    const clampSelectorDest = (left: number, top: number, wTiles: number, hTiles: number) => {
+      const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
+      const maxLeft = Math.max(0, Math.floor((engine.width - wTiles) / TILE_SIZE) * TILE_SIZE);
+      const minTop = phaseY;
+      const maxTop = Math.max(minTop, engine.height - hTiles);
+      const snappedLeft = Math.round(left / TILE_SIZE) * TILE_SIZE;
+      const snappedTop = Math.round((top - phaseY) / TILE_SIZE) * TILE_SIZE + phaseY;
+      return {
+        left: Math.max(0, Math.min(maxLeft, snappedLeft)),
+        top: Math.max(minTop, Math.min(maxTop, snappedTop)),
+      };
+    };
+
+    const captureBlocksInRect = (rect: SelectorRect): CapturedStaticBlock[] => {
+      const blocks: CapturedStaticBlock[] = [];
+      const seenForges = new Set<string>();
+      for (let ty = rect.top; ty <= rect.bottom; ty += TILE_SIZE) {
+        for (let tx = rect.left; tx <= rect.right; tx += TILE_SIZE) {
+          const snap = engine.getFixedTileSnapshot(tx, ty);
+          if (snap.kind === 'empty') continue;
+          if (snap.kind === 'forge') {
+            const fKey = `${snap.tx},${snap.ty}`;
+            if (seenForges.has(fKey)) continue;
+            seenForges.add(fKey);
+            blocks.push({
+              relX: snap.tx - rect.left,
+              relY: snap.ty - rect.top,
+              snapshot: { ...snap, isOrigin: true },
+              rgb: snapshotPreviewRgb(snap),
+            });
+            continue;
+          }
+          blocks.push({
+            relX: tx - rect.left,
+            relY: ty - rect.top,
+            snapshot: snap,
+            rgb: snapshotPreviewRgb(snap),
+          });
+        }
+      }
+      return blocks;
+    };
+
+    const recordUndoTile = (action: UndoAction, tx: number, ty: number) => {
+      const key = `${tx},${ty}`;
+      if (action.tiles.has(key)) return;
+      if (tx < 0 || tx >= engine.width || ty < 0 || ty >= engine.height) return;
+      action.tiles.set(key, { key, tx, ty, before: engine.getFixedTileSnapshot(tx, ty) });
+    };
+
+    const recordUndoForgeFootprint = (action: UndoAction, tx: number, ty: number) => {
+      recordUndoTile(action, tx, ty);
+      recordUndoTile(action, tx + TILE_SIZE, ty);
+      recordUndoTile(action, tx, ty - TILE_SIZE);
+      recordUndoTile(action, tx + TILE_SIZE, ty - TILE_SIZE);
+    };
+
+    const deleteSelectorSelection = () => {
+      const sel = selectorRef.current;
+      if (!sel.selection) {
+        sel.popupPos = null;
+        syncSelectorUi();
+        return;
+      }
+      const rect = sel.selection;
+      const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+      const detachedForges: Array<{ tx: number; ty: number }> = [];
+
+      for (let ty = rect.top; ty <= rect.bottom; ty += TILE_SIZE) {
+        for (let tx = rect.left; tx <= rect.right; tx += TILE_SIZE) {
+          const snap = engine.getFixedTileSnapshot(tx, ty);
+          if (snap.kind === 'forge') {
+            recordUndoForgeFootprint(action, snap.tx, snap.ty);
+            if (!detachedForges.some((f) => f.tx === snap.tx && f.ty === snap.ty)) {
+              detachedForges.push({ tx: snap.tx, ty: snap.ty });
+            }
+          } else if (snap.kind !== 'empty') {
+            recordUndoTile(action, tx, ty);
+          }
+        }
+      }
+
+      for (const f of detachedForges) {
+        const forge = engine.detachForgeAt(f.tx, f.ty);
+        if (forge) engine.spillForge(forge);
+      }
+
+      for (let ty = rect.top; ty <= rect.bottom; ty += TILE_SIZE) {
+        for (let tx = rect.left; tx <= rect.right; tx += TILE_SIZE) {
+          const key = `${tx},${ty}`;
+          waitingTilesRef.current.delete(key);
+          buildQueueRef.current = buildQueueRef.current.filter(
+            (st) => st.kind === 'element' || `${st.left},${st.top}` !== key
+          );
+          engine.clearFixedTilePreserveElements(tx, ty);
+        }
+      }
+
+      if (action.tiles.size > 0) {
+        pushUndoAction(action);
+      }
+      sel.selection = null;
+      sel.captured = [];
+      sel.popupPos = null;
+      sel.awaitingClick = null;
+      sel.pending = null;
+      syncSelectorUi();
+      syncCursor();
+      propsRef.current.onStats(engine.getStats());
+    };
+
+    const commitSelectorPending = () => {
+      const sel = selectorRef.current;
+      const pend = sel.pending;
+      if (!pend) return;
+
+      const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+      const { mode, sourceRect, sourceBlocks, destLeft, destTop, wTiles, hTiles } = pend;
+
+      // Record undo snapshots for all affected source tiles (on move) and destination tiles
+      if (mode === 'move') {
+        for (const blk of sourceBlocks) {
+          if (blk.snapshot.kind === 'forge') {
+            recordUndoForgeFootprint(action, blk.snapshot.tx, blk.snapshot.ty);
+          } else {
+            recordUndoTile(action, blk.snapshot.tx, blk.snapshot.ty);
+          }
+        }
+      }
+      for (const blk of sourceBlocks) {
+        const dtx = destLeft + blk.relX;
+        const dty = destTop + blk.relY;
+        if (blk.snapshot.kind === 'forge') {
+          recordUndoForgeFootprint(action, dtx, dty);
+        } else {
+          recordUndoTile(action, dtx, dty);
+        }
+      }
+
+      // If moving, clear source tiles first (detach forges without spilling so molten count moves intact)
+      if (mode === 'move') {
+        for (const blk of sourceBlocks) {
+          if (blk.snapshot.kind === 'forge') {
+            engine.detachForgeAt(blk.snapshot.tx, blk.snapshot.ty);
+          }
+        }
+        for (let ty = sourceRect.top; ty <= sourceRect.bottom; ty += TILE_SIZE) {
+          for (let tx = sourceRect.left; tx <= sourceRect.right; tx += TILE_SIZE) {
+            const key = `${tx},${ty}`;
+            waitingTilesRef.current.delete(key);
+            engine.clearFixedTilePreserveElements(tx, ty);
+          }
+        }
+      }
+
+      // Map original portal coords -> destination coords so copied/moved pairs stay linked
+      const portalDestMap = new Map<string, { tx: number; ty: number }>();
+      for (const blk of sourceBlocks) {
+        if (blk.snapshot.kind === 'portal') {
+          portalDestMap.set(`${blk.snapshot.tx},${blk.snapshot.ty}`, {
+            tx: destLeft + blk.relX,
+            ty: destTop + blk.relY,
+          });
+        }
+      }
+
+      const handledPortals = new Set<string>();
+      const nextCaptured: CapturedStaticBlock[] = [];
+
+      // Clear any waiting tiles overlapped by destination blocks
+      for (const blk of sourceBlocks) {
+        const dtx = destLeft + blk.relX;
+        const dty = destTop + blk.relY;
+        const dKey = `${dtx},${dty}`;
+        if (blk.snapshot.kind === 'forge') {
+          const forgeOk =
+            dtx >= 0 && dtx + TILE_SIZE * 2 <= engine.width && dty - TILE_SIZE >= 0 && dty + TILE_SIZE <= engine.height;
+          if (!forgeOk) continue;
+          const nextSnap: FixedTileSnapshot = {
+            ...blk.snapshot,
+            tx: dtx,
+            ty: dty,
+            isOrigin: true,
+          };
+          waitingTilesRef.current.delete(dKey);
+          if (engine.hasLooseParticlesInForge(dtx, dty)) {
+            waitingTilesRef.current.set(dKey, {
+              kind: 'snapshot',
+              left: dtx,
+              top: dty,
+              snapshot: nextSnap,
+              rgb: blk.rgb,
+              actionId: action.id,
+            });
+          } else {
+            engine.restoreFixedTileSnapshot(nextSnap);
+          }
+          nextCaptured.push({ relX: blk.relX, relY: blk.relY, snapshot: nextSnap, rgb: blk.rgb });
+          continue;
+        }
+
+        if (dtx < 0 || dtx >= engine.width || dty < 0 || dty >= engine.height) continue;
+
+        if (blk.snapshot.kind === 'portal') {
+          const origKey = `${blk.snapshot.tx},${blk.snapshot.ty}`;
+          if (handledPortals.has(origKey)) continue;
+          const origPartner = blk.snapshot.partner;
+          const partnerKey = origPartner ? `${origPartner.tx},${origPartner.ty}` : null;
+          const partnerDest = partnerKey ? portalDestMap.get(partnerKey) : undefined;
+          const destPos = { tx: dtx, ty: dty };
+
+          if (partnerDest && partnerKey) {
+            handledPortals.add(origKey);
+            handledPortals.add(partnerKey);
+            const partnerBlk = sourceBlocks.find(
+              (b) => b.snapshot.kind === 'portal' && b.snapshot.tx === origPartner!.tx && b.snapshot.ty === origPartner!.ty
+            );
+            const aPos = blk.snapshot.side === 'a' ? destPos : partnerDest;
+            const bPos = blk.snapshot.side === 'b' ? destPos : partnerDest;
+            const aBlocked = engine.hasLooseParticlesInTile(aPos.tx, aPos.ty);
+            const bBlocked = engine.hasLooseParticlesInTile(bPos.tx, bPos.ty);
+            if (!aBlocked && !bBlocked) {
+              engine.placePortalPairExact(aPos, bPos);
+            } else {
+              const aSnap: FixedTileSnapshot = { kind: 'portal', tx: aPos.tx, ty: aPos.ty, side: 'a', partner: bPos };
+              const bSnap: FixedTileSnapshot = { kind: 'portal', tx: bPos.tx, ty: bPos.ty, side: 'b', partner: aPos };
+              if (aBlocked) {
+                waitingTilesRef.current.set(`${aPos.tx},${aPos.ty}`, {
+                  kind: 'snapshot',
+                  left: aPos.tx,
+                  top: aPos.ty,
+                  snapshot: aSnap,
+                  rgb: snapshotPreviewRgb(aSnap),
+                  actionId: action.id,
+                });
+              } else {
+                engine.restoreFixedTileSnapshot(aSnap);
+              }
+              if (bBlocked) {
+                waitingTilesRef.current.set(`${bPos.tx},${bPos.ty}`, {
+                  kind: 'snapshot',
+                  left: bPos.tx,
+                  top: bPos.ty,
+                  snapshot: bSnap,
+                  rgb: snapshotPreviewRgb(bSnap),
+                  actionId: action.id,
+                });
+              } else {
+                engine.restoreFixedTileSnapshot(bSnap);
+              }
+            }
+            nextCaptured.push({
+              relX: blk.relX,
+              relY: blk.relY,
+              snapshot: { kind: 'portal', tx: destPos.tx, ty: destPos.ty, side: blk.snapshot.side, partner: partnerDest },
+              rgb: blk.rgb,
+            });
+            if (partnerBlk && partnerBlk.snapshot.kind === 'portal') {
+              nextCaptured.push({
+                relX: partnerBlk.relX,
+                relY: partnerBlk.relY,
+                snapshot: { kind: 'portal', tx: partnerDest.tx, ty: partnerDest.ty, side: partnerBlk.snapshot.side, partner: destPos },
+                rgb: partnerBlk.rgb,
+              });
+            }
+            continue;
+          }
+
+          // Unpaired portal: copy creates independent half-pair; move keeps link to outside partner if any
+          const nextPartner = mode === 'move' ? origPartner : null;
+          const nextSnap: FixedTileSnapshot = {
+            kind: 'portal',
+            tx: dtx,
+            ty: dty,
+            side: blk.snapshot.side,
+            partner: nextPartner,
+          };
+          waitingTilesRef.current.delete(dKey);
+          if (engine.hasLooseParticlesInTile(dtx, dty)) {
+            waitingTilesRef.current.set(dKey, {
+              kind: 'snapshot',
+              left: dtx,
+              top: dty,
+              snapshot: nextSnap,
+              rgb: blk.rgb,
+              actionId: action.id,
+            });
+          } else if (mode === 'copy') {
+            engine.placePortalPairExact(
+              blk.snapshot.side === 'a' ? destPos : null,
+              blk.snapshot.side === 'b' ? destPos : null
+            );
+          } else {
+            engine.restoreFixedTileSnapshot(nextSnap);
+          }
+          nextCaptured.push({ relX: blk.relX, relY: blk.relY, snapshot: nextSnap, rgb: blk.rgb });
+          continue;
+        }
+
+        const nextSnap: FixedTileSnapshot = { ...blk.snapshot, tx: dtx, ty: dty };
+        waitingTilesRef.current.delete(dKey);
+        const isTransparentTile = nextSnap.kind === 'hopper' || nextSnap.kind === 'sign';
+        if (!isTransparentTile && engine.hasLooseParticlesInTile(dtx, dty)) {
+          waitingTilesRef.current.set(dKey, {
+            kind: 'snapshot',
+            left: dtx,
+            top: dty,
+            snapshot: nextSnap,
+            rgb: blk.rgb,
+            actionId: action.id,
+          });
+        } else if (nextSnap.kind === 'sign') {
+          engine.placeSignTile(dtx, dty, nextSnap.text, nextSnap.fontSize);
+        } else {
+          const oldForge = engine.detachForgeAt(dtx, dty);
+          engine.restoreFixedTileSnapshot(nextSnap);
+          if (oldForge) engine.spillForge(oldForge);
+        }
+        nextCaptured.push({ relX: blk.relX, relY: blk.relY, snapshot: nextSnap, rgb: blk.rgb });
+      }
+
+      if (action.tiles.size > 0) {
+        pushUndoAction(action);
+      }
+
+      // Move the selection box to the destination
+      sel.selection = {
+        left: destLeft,
+        top: destTop,
+        right: destLeft + wTiles - TILE_SIZE,
+        bottom: destTop + hTiles - TILE_SIZE,
+      };
+      sel.captured = nextCaptured;
+      sel.pending = null;
+      sel.awaitingClick = null;
+      sel.popupPos = null;
+      syncSelectorUi();
+      syncCursor();
+      propsRef.current.onStats(engine.getStats());
+    };
+
+    selectorActionsRef.current = {
+      deleteSelection: deleteSelectorSelection,
+      chooseAction: (mode: 'copy' | 'move') => {
+        const sel = selectorRef.current;
+        if (!sel.selection || sel.captured.length === 0) {
+          sel.popupPos = null;
+          syncSelectorUi();
+          return;
+        }
+        sel.popupPos = null;
+        sel.awaitingClick = mode;
+        syncSelectorUi();
+        syncCursor();
+      },
+      cancelAll: () => {
+        selectorRef.current = createEmptySelectorState();
+        syncSelectorUi();
+        syncCursor();
+      },
+      confirmPending: commitSelectorPending,
+      cancelPending: () => {
+        const sel = selectorRef.current;
+        sel.pending = null;
+        syncSelectorUi();
+        syncCursor();
+      },
     };
 
     const startSingleDraw = (pointerId: number, clientX: number, clientY: number) => {
       // Láser existente (con su herramienta o sin ninguna): clic lo conmuta, arrastrar lo apunta
       const currentTool = propsRef.current.tool;
+
+      // Herramienta Selector: cuentagotas de bloques estáticos, selección punteada, mover/copiar con confirmación
+      if (currentTool === 'selector') {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        const sel = selectorRef.current;
+        if (sel.popupPos) {
+          sel.popupPos = null;
+          syncSelectorUi();
+        }
+
+        const isInsideBox = (box: SelectorRect | null) =>
+          box !== null &&
+          clampedX >= box.left &&
+          clampedX < box.right + TILE_SIZE &&
+          clampedY >= box.top &&
+          clampedY < box.bottom + TILE_SIZE;
+
+        try {
+          displayCanvas.setPointerCapture(pointerId);
+        } catch {
+          // Ignore
+        }
+
+        if (sel.pending) {
+          const pend = sel.pending;
+          const pBox: SelectorRect = {
+            left: pend.destLeft,
+            top: pend.destTop,
+            right: pend.destLeft + pend.wTiles - TILE_SIZE,
+            bottom: pend.destTop + pend.hTiles - TILE_SIZE,
+          };
+          if (isInsideBox(pBox)) {
+            pend.grabOffsetX = clampedX - pend.destLeft;
+            pend.grabOffsetY = clampedY - pend.destTop;
+          } else {
+            const nextPos = clampSelectorDest(
+              clampedX - pend.wTiles * 0.5,
+              clampedY - pend.hTiles * 0.5,
+              pend.wTiles,
+              pend.hTiles
+            );
+            pend.destLeft = nextPos.left;
+            pend.destTop = nextPos.top;
+            pend.grabOffsetX = pend.wTiles * 0.5;
+            pend.grabOffsetY = pend.hTiles * 0.5;
+          }
+          pend.dragging = true;
+          sel.pointer = {
+            pointerId,
+            startClientX: clientX,
+            startClientY: clientY,
+            startGx: clampedX,
+            startGy: clampedY,
+            moved: true,
+            kind: 'drag_pending',
+          };
+          syncCursor();
+          return;
+        }
+
+        if (sel.awaitingClick) {
+          sel.pointer = {
+            pointerId,
+            startClientX: clientX,
+            startClientY: clientY,
+            startGx: clampedX,
+            startGy: clampedY,
+            moved: false,
+            kind: 'awaiting_place',
+          };
+          return;
+        }
+
+        if (sel.selection) {
+          sel.pointer = {
+            pointerId,
+            startClientX: clientX,
+            startClientY: clientY,
+            startGx: clampedX,
+            startGy: clampedY,
+            moved: false,
+            kind: isInsideBox(sel.selection) ? 'inside_sel' : 'outside_sel',
+          };
+          return;
+        }
+
+        sel.pointer = {
+          pointerId,
+          startClientX: clientX,
+          startClientY: clientY,
+          startGx: clampedX,
+          startGy: clampedY,
+          moved: false,
+          kind: 'create_or_pick',
+        };
+        return;
+      }
+
       if (currentTool === null || currentTool === 'laser') {
         const { gx, gy } = toGridCoords(clientX, clientY);
         const key = engine.laserAt(gx, gy);
@@ -1575,6 +2682,176 @@ export function SandCanvas({
           }
           return;
         }
+      }
+
+      if (currentTool === null || currentTool === 'bomb') {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const key = engine.bombAt(gx, gy);
+        if (key) {
+          engine.triggerBomb(key);
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          return;
+        }
+        if (currentTool === 'bomb' && gx >= 0 && gx < engine.width && gy >= 0 && gy < engine.height) {
+          const origin = SandEngine.getTileOrigin(gx, gy, engine.height);
+          const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+          pushUndoAction(action);
+          commitOrWaitFixedStep({
+            kind: 'bomb',
+            left: origin.left,
+            top: origin.top,
+            rgb: [235, 118, 56],
+            actionId: action.id,
+          });
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          pruneEmptyUndoActions();
+          propsRef.current.onStats(engine.getStats());
+          return;
+        }
+      }
+
+      if (currentTool === null || currentTool === 'gate') {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const key = engine.gateAt(gx, gy);
+        if (key) {
+          const origin = SandEngine.getTileOrigin(gx, gy, engine.height);
+          if (currentTool === null) {
+            const before = engine.getFixedTileSnapshot(origin.left, origin.top);
+            engine.toggleGate(key);
+            const after = engine.getFixedTileSnapshot(origin.left, origin.top);
+            if (!snapshotsEqual(before, after)) {
+              const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+              action.tiles.set(key, { key, tx: origin.left, ty: origin.top, before });
+              pushUndoAction(action);
+            }
+            if (!interactedRef.current) {
+              interactedRef.current = true;
+              propsRef.current.onFirstInteract();
+            }
+            propsRef.current.onStats(engine.getStats());
+            return;
+          }
+          gatePressRef.current = {
+            pointerId,
+            startClientX: clientX,
+            startClientY: clientY,
+            key,
+            tx: origin.left,
+            ty: origin.top,
+            isTouch: touchMapRef.current.size > 0,
+          };
+          try {
+            displayCanvas.setPointerCapture(pointerId);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+      }
+
+      if (currentTool === null || currentTool === 'reducer') {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const key = engine.reducerAt(gx, gy);
+        if (key) {
+          const origin = SandEngine.getTileOrigin(gx, gy, engine.height);
+          if (currentTool === null) {
+            const before = engine.getFixedTileSnapshot(origin.left, origin.top);
+            engine.cycleReducerWidth(key);
+            const after = engine.getFixedTileSnapshot(origin.left, origin.top);
+            if (!snapshotsEqual(before, after)) {
+              const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+              action.tiles.set(key, { key, tx: origin.left, ty: origin.top, before });
+              pushUndoAction(action);
+            }
+            if (!interactedRef.current) {
+              interactedRef.current = true;
+              propsRef.current.onFirstInteract();
+            }
+            propsRef.current.onStats(engine.getStats());
+            return;
+          }
+          reducerPressRef.current = {
+            pointerId,
+            startClientX: clientX,
+            startClientY: clientY,
+            key,
+            tx: origin.left,
+            ty: origin.top,
+            isTouch: touchMapRef.current.size > 0,
+          };
+          try {
+            displayCanvas.setPointerCapture(pointerId);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+      }
+
+      // Cartel: clic en existente para editar; arrastrar desde existente o vacío rellena un rectángulo completo
+      if (currentTool === 'sign') {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        if (gx < 0 || gx > engine.width || gy < 0 || gy > engine.height) {
+          return;
+        }
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = true;
+        const hit = engine.signAt(gx, gy);
+        if (hit) {
+          signPressRef.current = {
+            pointerId,
+            startClientX: clientX,
+            startClientY: clientY,
+            tx: hit.tx,
+            ty: hit.ty,
+            text: hit.text,
+            fontSize: hit.fontSize,
+            isTouch: touchMapRef.current.size > 0,
+          };
+          try {
+            displayCanvas.setPointerCapture(pointerId);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
+        p.active = true;
+        p.pointerId = pointerId;
+        p.isTouch = touchMapRef.current.size > 0;
+        p.activeSince = performance.now();
+        p.prevGridX = clampedX;
+        p.prevGridY = clampedY;
+        p.lastMoveTime = p.activeSince;
+        p.vx = 0;
+        p.vy = 0;
+        p.tileAnchor = null;
+        p.buildSession = null;
+        p.eraseAction = null;
+        signDragRef.current = {
+          pointerId,
+          startLeft: origin.left,
+          startTop: origin.top,
+          curLeft: origin.left,
+          curTop: origin.top,
+        };
+        syncCursor();
+        try {
+          displayCanvas.setPointerCapture(pointerId);
+        } catch {
+          // Ignore
+        }
+        return;
       }
 
       // When no tool is selected, update hover coords, send slime there if active, and pan if zoomed
@@ -1680,7 +2957,7 @@ export function SandCanvas({
         );
         lastObjectSpawnRef.current = { time: now, x: clampedX, y: clampedY };
       } else if (activeTool === 'hand') {
-        engine.scoopSquare(clampedX, clampedY, hSize);
+        engine.scoopSquare(clampedX, clampedY, hSize, propsRef.current.handAllowedMats);
       } else if (activeTool === 'eraser') {
         const eraseAction: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
         p.eraseAction = eraseAction;
@@ -1692,6 +2969,96 @@ export function SandCanvas({
     };
 
     const continueSingleMove = (pointerId: number, clientX: number, clientY: number) => {
+      const sel = selectorRef.current;
+      const sp = sel.pointer;
+      if (sp && pointerId === sp.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        const dist = Math.hypot(clientX - sp.startClientX, clientY - sp.startClientY);
+
+        if (sp.kind === 'drag_pending' && sel.pending) {
+          const pend = sel.pending;
+          const nextPos = clampSelectorDest(
+            clampedX - pend.grabOffsetX,
+            clampedY - pend.grabOffsetY,
+            pend.wTiles,
+            pend.hTiles
+          );
+          pend.destLeft = nextPos.left;
+          pend.destTop = nextPos.top;
+          syncCursor();
+          return;
+        }
+
+        if (sp.kind === 'awaiting_place') {
+          if (dist > 6 && viewRef.current.zoom > 1.01) {
+            sel.pointer = null;
+            panDragRef.current = { pointerId, anchorGx: sp.startGx, anchorGy: sp.startGy };
+            syncCursor();
+          } else if (dist > 6) {
+            sp.moved = true;
+          }
+          return;
+        }
+
+        if (sp.kind === 'create_or_pick') {
+          if (!sp.moved && dist > 5) sp.moved = true;
+          if (sp.moved) {
+            const a = snapTileOrigin(sp.startGx, sp.startGy);
+            const b = snapTileOrigin(clampedX, clampedY);
+            sel.drawing = {
+              startCol: a.left,
+              startRow: a.top,
+              curCol: b.left,
+              curRow: b.top,
+            };
+          }
+          syncCursor();
+          return;
+        }
+
+        if ((sp.kind === 'inside_sel' || sp.kind === 'outside_sel') && sel.selection) {
+          if (!sp.moved && dist > 5) {
+            sp.moved = true;
+            const sRect = sel.selection;
+            const wTiles = sRect.right - sRect.left + TILE_SIZE;
+            const hTiles = sRect.bottom - sRect.top + TILE_SIZE;
+            if (sel.captured.length === 0) return;
+            const isMove = sp.kind === 'inside_sel';
+            const grabX = isMove ? sp.startGx - sRect.left : wTiles * 0.5;
+            const grabY = isMove ? sp.startGy - sRect.top : hTiles * 0.5;
+            const initPos = clampSelectorDest(
+              clampedX - grabX,
+              clampedY - grabY,
+              wTiles,
+              hTiles
+            );
+            sel.pending = {
+              mode: isMove ? 'move' : 'copy',
+              sourceRect: { ...sRect },
+              sourceBlocks: sel.captured,
+              destLeft: initPos.left,
+              destTop: initPos.top,
+              wTiles,
+              hTiles,
+              dragging: true,
+              grabOffsetX: grabX,
+              grabOffsetY: grabY,
+            };
+            sp.kind = 'drag_pending';
+            syncSelectorUi();
+          }
+          syncCursor();
+          return;
+        }
+        return;
+      }
+
       const aim = laserDragRef.current;
       if (aim && pointerId === aim.pointerId) {
         if (Math.hypot(clientX - aim.startX, clientY - aim.startY) > 8) aim.moved = true;
@@ -1699,6 +3066,143 @@ export function SandCanvas({
           const { gx, gy } = toGridCoords(clientX, clientY);
           engine.aimLaser(aim.key, gx + 0.5, gy + 0.5);
         }
+        return;
+      }
+
+      const spSign = signPressRef.current;
+      if (spSign && pointerId === spSign.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        if (Math.hypot(clientX - spSign.startClientX, clientY - spSign.startClientY) > 5) {
+          signPressRef.current = null;
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          const now = performance.now();
+          p.active = true;
+          p.pointerId = pointerId;
+          p.isTouch = spSign.isTouch;
+          p.activeSince = now;
+          p.prevGridX = clampedX;
+          p.prevGridY = clampedY;
+          p.lastMoveTime = now;
+          p.vx = 0;
+          p.vy = 0;
+          p.tileAnchor = null;
+          p.buildSession = null;
+          p.eraseAction = null;
+          const curOrigin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
+          signDragRef.current = {
+            pointerId,
+            startLeft: spSign.tx,
+            startTop: spSign.ty,
+            curLeft: curOrigin.left,
+            curTop: curOrigin.top,
+          };
+          syncCursor();
+        }
+        return;
+      }
+
+      const gpGate = gatePressRef.current;
+      if (gpGate && pointerId === gpGate.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        if (Math.hypot(clientX - gpGate.startClientX, clientY - gpGate.startClientY) > 5) {
+          gatePressRef.current = null;
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          const now = performance.now();
+          p.active = true;
+          p.pointerId = pointerId;
+          p.isTouch = gpGate.isTouch;
+          p.activeSince = now;
+          p.prevGridX = clampedX;
+          p.prevGridY = clampedY;
+          p.lastMoveTime = now;
+          p.vx = 0;
+          p.vy = 0;
+          p.tileAnchor = null;
+          p.eraseAction = null;
+          const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+          pushUndoAction(action);
+          const session = createBuildSession(gpGate.startClientX, gpGate.startClientY, 'gate', action.id);
+          session.steps = [];
+          p.buildSession = session;
+          const added: BuildStepPayload[] = [];
+          appendBuildMove(session, clientX, clientY, added);
+          enqueueBuildSteps(added, now, gpGate.isTouch);
+          syncCursor();
+        }
+        return;
+      }
+
+      const rpReducer = reducerPressRef.current;
+      if (rpReducer && pointerId === rpReducer.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        if (Math.hypot(clientX - rpReducer.startClientX, clientY - rpReducer.startClientY) > 5) {
+          reducerPressRef.current = null;
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          const now = performance.now();
+          p.active = true;
+          p.pointerId = pointerId;
+          p.isTouch = rpReducer.isTouch;
+          p.activeSince = now;
+          p.prevGridX = clampedX;
+          p.prevGridY = clampedY;
+          p.lastMoveTime = now;
+          p.vx = 0;
+          p.vy = 0;
+          p.tileAnchor = null;
+          p.eraseAction = null;
+          const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+          pushUndoAction(action);
+          const session = createBuildSession(rpReducer.startClientX, rpReducer.startClientY, 'reducer', action.id);
+          session.steps = [];
+          p.buildSession = session;
+          const added: BuildStepPayload[] = [];
+          appendBuildMove(session, clientX, clientY, added);
+          enqueueBuildSteps(added, now, rpReducer.isTouch);
+          syncCursor();
+        }
+        return;
+      }
+
+      const sdSign = signDragRef.current;
+      if (sdSign && pointerId === sdSign.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        const curOrigin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
+        sdSign.curLeft = curOrigin.left;
+        sdSign.curTop = curOrigin.top;
+        syncCursor();
         return;
       }
 
@@ -1753,7 +3257,7 @@ export function SandCanvas({
       const { tool: activeTool, handSize: hSize, eraserSize: eSize } = propsRef.current;
 
       if (activeTool === 'hand') {
-        engine.scoopLine(p.prevGridX, p.prevGridY, clampedX, clampedY, hSize);
+        engine.scoopLine(p.prevGridX, p.prevGridY, clampedX, clampedY, hSize, propsRef.current.handAllowedMats);
       } else if (activeTool === 'eraser') {
         applyEraseLineTracked(p.prevGridX, p.prevGridY, clampedX, clampedY, eSize, p.eraseAction);
       }
@@ -1834,6 +3338,10 @@ export function SandCanvas({
       clearPendingTouch();
       cancelActiveDraw();
       laserDragRef.current = null;
+      signPressRef.current = null;
+      signDragRef.current = null;
+      gatePressRef.current = null;
+      reducerPressRef.current = null;
       if (panDragRef.current) {
         try {
           displayCanvas.releasePointerCapture(panDragRef.current.pointerId);
@@ -1892,9 +3400,9 @@ export function SandCanvas({
           }
         }
 
-        // Sin herramienta seleccionada, responder de inmediato para mover la pantalla sin pausa
+        // Sin herramienta seleccionada o en modo Selector, responder de inmediato para no retrasar clic ni arrastre
         const activeTool = propsRef.current.tool;
-        if (activeTool === null) {
+        if (activeTool === null || activeTool === 'selector') {
           clearPendingTouch();
           startSingleDraw(e.pointerId, e.clientX, e.clientY);
           return;
@@ -1908,9 +3416,13 @@ export function SandCanvas({
         p.gridX = Math.max(0, Math.min(engine.width - 1, gx));
         p.gridY = Math.max(0, Math.min(engine.height - 1, gy));
         p.inside = true;
-        const session = isCopyDragTool(activeTool)
-          ? createBuildSession(e.clientX, e.clientY, activeTool, null)
-          : null;
+        const touchingExistingSign = activeTool === 'sign' && engine.signAt(gx, gy) !== null;
+        const touchingExistingGate = activeTool === 'gate' && engine.gateAt(gx, gy) !== null;
+        const touchingExistingReducer = activeTool === 'reducer' && engine.reducerAt(gx, gy) !== null;
+        const session =
+          !touchingExistingSign && !touchingExistingGate && !touchingExistingReducer && isCopyDragTool(activeTool)
+            ? createBuildSession(e.clientX, e.clientY, activeTool, null)
+            : null;
         const timerId = window.setTimeout(() => {
           commitPendingTouch(false);
         }, TOUCH_HOLD_DELAY_MS);
@@ -2032,10 +3544,238 @@ export function SandCanvas({
         }
       }
 
+      const sel = selectorRef.current;
+      const sp = sel.pointer;
+      if (sp && (!e || e.pointerId === sp.pointerId)) {
+        sel.pointer = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        if (sp.kind === 'drag_pending' && sel.pending) {
+          sel.pending.dragging = false;
+          syncCursor();
+          return;
+        }
+        if (sp.kind === 'awaiting_place' && !sp.moved && sel.awaitingClick && sel.selection && e?.type === 'pointerup') {
+          const sRect = sel.selection;
+          const wTiles = sRect.right - sRect.left + TILE_SIZE;
+          const hTiles = sRect.bottom - sRect.top + TILE_SIZE;
+          const initPos = clampSelectorDest(
+            sp.startGx - wTiles * 0.5,
+            sp.startGy - hTiles * 0.5,
+            wTiles,
+            hTiles
+          );
+          sel.pending = {
+            mode: sel.awaitingClick,
+            sourceRect: { ...sRect },
+            sourceBlocks: sel.captured,
+            destLeft: initPos.left,
+            destTop: initPos.top,
+            wTiles,
+            hTiles,
+            dragging: false,
+            grabOffsetX: wTiles * 0.5,
+            grabOffsetY: hTiles * 0.5,
+          };
+          sel.awaitingClick = null;
+          syncSelectorUi();
+          syncCursor();
+          return;
+        }
+        if (sp.kind === 'create_or_pick' && e?.type === 'pointerup') {
+          if (sp.moved && sel.drawing) {
+            const left = Math.min(sel.drawing.startCol, sel.drawing.curCol);
+            const right = Math.max(sel.drawing.startCol, sel.drawing.curCol);
+            const top = Math.min(sel.drawing.startRow, sel.drawing.curRow);
+            const bottom = Math.max(sel.drawing.startRow, sel.drawing.curRow);
+            const rect: SelectorRect = { left, top, right, bottom };
+            sel.drawing = null;
+            sel.selection = rect;
+            sel.captured = captureBlocksInRect(rect);
+            syncSelectorUi();
+          } else {
+            sel.drawing = null;
+            const origin = snapTileOrigin(sp.startGx, sp.startGy);
+            const snap = engine.getFixedTileSnapshot(origin.left, origin.top);
+            const config = snapshotToPickedConfig(snap);
+            if (config) {
+              if (config.tool === 'conveyor') lastConveyorDirRef.current = config.dir;
+              if (config.tool === 'forge') lastForgeDirRef.current = config.dir;
+              propsRef.current.onPickStaticBlock?.(config);
+            }
+          }
+          syncCursor();
+          return;
+        }
+        if ((sp.kind === 'inside_sel' || sp.kind === 'outside_sel') && !sp.moved && e?.type === 'pointerup') {
+          const rect = displayCanvas.getBoundingClientRect();
+          const px = e.clientX - rect.left;
+          const py = e.clientY - rect.top;
+          sel.popupPos = {
+            x: Math.max(8, Math.min(rect.width - 168, px)),
+            y: Math.max(8, Math.min(rect.height - 156, py)),
+          };
+          syncSelectorUi();
+          syncCursor();
+          return;
+        }
+        sel.drawing = null;
+        syncCursor();
+        return;
+      }
+
       const aim = laserDragRef.current;
       if (e && aim && e.pointerId === aim.pointerId) {
         laserDragRef.current = null;
         if (!aim.moved && !aim.created && e.type === 'pointerup') engine.toggleLaser(aim.key);
+        return;
+      }
+
+      const spSign = signPressRef.current;
+      if (spSign && (!e || e.pointerId === spSign.pointerId)) {
+        signPressRef.current = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        if (e?.type === 'pointerup') {
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          propsRef.current.onEditSign?.({ tx: spSign.tx, ty: spSign.ty, text: spSign.text, fontSize: spSign.fontSize });
+        }
+        syncCursor();
+        return;
+      }
+
+      const sdSign = signDragRef.current;
+      if (sdSign && (!e || e.pointerId === sdSign.pointerId)) {
+        signDragRef.current = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        const p = pointerRef.current;
+        p.active = false;
+        p.pointerId = null;
+        p.isTouch = false;
+        p.tileAnchor = null;
+        p.buildSession = null;
+        p.eraseAction = null;
+        p.vx = 0;
+        p.vy = 0;
+
+        if (!e || e.type === 'pointerup') {
+          const minLeft = Math.min(sdSign.startLeft, sdSign.curLeft);
+          const maxLeft = Math.max(sdSign.startLeft, sdSign.curLeft);
+          const minTop = Math.min(sdSign.startTop, sdSign.curTop);
+          const maxTop = Math.max(sdSign.startTop, sdSign.curTop);
+          const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+          for (let top = minTop; top <= maxTop; top += TILE_SIZE) {
+            for (let left = minLeft; left <= maxLeft; left += TILE_SIZE) {
+              if (left + TILE_SIZE <= 0 || left >= engine.width || top + TILE_SIZE <= 0 || top >= engine.height) {
+                continue;
+              }
+              const key = `${left},${top}`;
+              const before = engine.getFixedTileSnapshot(left, top);
+              if (engine.placeSignTile(left, top)) {
+                const after = engine.getFixedTileSnapshot(left, top);
+                if (!snapshotsEqual(before, after) && !action.tiles.has(key)) {
+                  action.tiles.set(key, { key, tx: left, ty: top, before });
+                }
+              }
+            }
+          }
+          if (action.tiles.size > 0) {
+            pushUndoAction(action);
+            if (!interactedRef.current) {
+              interactedRef.current = true;
+              propsRef.current.onFirstInteract();
+            }
+            propsRef.current.onStats(engine.getStats());
+          }
+        }
+
+        if (e && e.pointerType === 'touch') {
+          p.inside = false;
+        } else if (e) {
+          const rect = displayCanvas.getBoundingClientRect();
+          const inRect =
+            e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+          const { gx, gy } = toGridCoords(e.clientX, e.clientY);
+          p.inside = inRect && gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        }
+        syncCursor();
+        return;
+      }
+
+      const gpGate = gatePressRef.current;
+      if (gpGate && (!e || e.pointerId === gpGate.pointerId)) {
+        gatePressRef.current = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        if (e?.type === 'pointerup') {
+          const before = engine.getFixedTileSnapshot(gpGate.tx, gpGate.ty);
+          engine.toggleGate(gpGate.key);
+          const after = engine.getFixedTileSnapshot(gpGate.tx, gpGate.ty);
+          if (!snapshotsEqual(before, after)) {
+            const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+            action.tiles.set(gpGate.key, { key: gpGate.key, tx: gpGate.tx, ty: gpGate.ty, before });
+            pushUndoAction(action);
+          }
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          propsRef.current.onStats(engine.getStats());
+        }
+        syncCursor();
+        return;
+      }
+
+      const rpReducer = reducerPressRef.current;
+      if (rpReducer && (!e || e.pointerId === rpReducer.pointerId)) {
+        reducerPressRef.current = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        if (e?.type === 'pointerup') {
+          const before = engine.getFixedTileSnapshot(rpReducer.tx, rpReducer.ty);
+          engine.cycleReducerWidth(rpReducer.key);
+          const after = engine.getFixedTileSnapshot(rpReducer.tx, rpReducer.ty);
+          if (!snapshotsEqual(before, after)) {
+            const action: UndoAction = { id: nextActionIdRef.current++, tiles: new Map() };
+            action.tiles.set(rpReducer.key, { key: rpReducer.key, tx: rpReducer.tx, ty: rpReducer.ty, before });
+            pushUndoAction(action);
+          }
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          propsRef.current.onStats(engine.getStats());
+        }
+        syncCursor();
         return;
       }
 
@@ -2145,10 +3885,18 @@ export function SandCanvas({
         }
       }
 
-      // Revisar cuadrantes en espera: en cuanto quedan libres de partículas, crear el muro
+      // Revisar cuadrantes en espera: en cuanto quedan libres de partículas, crear el muro o forja
       if (waitingTilesRef.current.size > 0) {
         for (const [key, w] of waitingTilesRef.current) {
-          if (!engine.hasLooseParticlesInTile(w.left, w.top)) {
+          const isForgeWait = w.kind === 'snapshot' && w.snapshot.kind === 'forge';
+          const isTransparentWait =
+            w.kind === 'hopper' ||
+            w.kind === 'sign' ||
+            (w.kind === 'snapshot' && (w.snapshot.kind === 'hopper' || w.snapshot.kind === 'sign'));
+          const clear = isForgeWait
+            ? !engine.hasLooseParticlesInForge(w.left, w.top)
+            : isTransparentWait || !engine.hasLooseParticlesInTile(w.left, w.top);
+          if (clear) {
             waitingTilesRef.current.delete(key);
             if (commitOrWaitFixedStep(w)) {
               committedAny = true;
@@ -2201,7 +3949,7 @@ export function SandCanvas({
             lastObjectSpawnRef.current = { time: now, x: p.gridX, y: p.gridY };
           }
         } else if (activeTool === 'hand') {
-          engine.scoopSquare(p.gridX, p.gridY, hSize);
+          engine.scoopSquare(p.gridX, p.gridY, hSize, propsRef.current.handAllowedMats);
           engine.updateHeld(dt, p.vx, p.vy, hSize, p.gridX, p.gridY);
         } else if (activeTool === 'eraser') {
           const { left, top } = SandEngine.getSquareOrigin(p.gridX, p.gridY, eSize);
@@ -2238,16 +3986,37 @@ export function SandCanvas({
       v.panX = clampPan(v.panX, viewW, engine.width);
       v.panY = clampPan(v.panY, viewH, engine.height);
 
+      const dx = (-v.panX * cw) / viewW;
+      const dy = (-v.panY * ch) / viewH;
+      const dw = (engine.width * cw) / viewW;
+      const dh = (engine.height * ch) / viewH;
+
       displayCtx.imageSmoothingEnabled = false;
       displayCtx.fillStyle = '#141311';
       displayCtx.fillRect(0, 0, cw, ch);
-      displayCtx.drawImage(
-        offscreen,
-        (-v.panX * cw) / viewW,
-        (-v.panY * ch) / viewH,
-        (engine.width * cw) / viewW,
-        (engine.height * ch) / viewH
-      );
+
+      const defaultSigns = engine.getDefaultSignOverlays();
+      if (defaultSigns.length > 0) {
+        if (signOffscreen.width !== engine.width || signOffscreen.height !== engine.height) {
+          signOffscreen.width = engine.width;
+          signOffscreen.height = engine.height;
+          lastSignVer = -1;
+          cachedLayoutVer = -1;
+        }
+        const curSignVer = engine.getSignVersion();
+        if (lastSignVer !== curSignVer) {
+          signOffCtx.putImageData(engine.signImageData, 0, 0);
+          lastSignVer = curSignVer;
+        }
+        if (cachedLayoutVer !== curSignVer) {
+          cachedSignLayouts = defaultSigns.map((ov) => computeWorldSignLines(signOffCtx, ov));
+          cachedLayoutVer = curSignVer;
+        }
+        displayCtx.drawImage(signOffscreen, dx, dy, dw, dh);
+        drawDefaultSignTexts(displayCtx, defaultSigns, cachedSignLayouts, v.panX, v.panY, cw / viewW, ch / viewH, cw, ch);
+      }
+
+      displayCtx.drawImage(offscreen, dx, dy, dw, dh);
 
       // Renderizar cuerpos rígidos con recorte de vista, ruta rápida sin rotación y bordes agrupados
       const rigids = engine.getRigidObjects();
@@ -2475,6 +4244,33 @@ export function SandCanvas({
         }
       }
 
+      // Destello y onda expansiva visual de explosiones de bomba
+      const bombFlashes = engine.getBombFlashes();
+      if (bombFlashes.length > 0) {
+        const sx = cw / viewW;
+        const sy = ch / viewH;
+        const scale = Math.min(sx, sy);
+        for (const f of bombFlashes) {
+          const t = 1 - Math.max(0, f.life) / f.maxLife;
+          const cx = (f.x - v.panX) * sx;
+          const cy = (f.y - v.panY) * sy;
+          const maxR = TILE_SIZE * 1.9 * scale;
+          const r = maxR * (0.25 + 0.85 * t);
+          const alpha = 1 - t;
+          displayCtx.save();
+          displayCtx.fillStyle = `rgba(255, 155, 55, ${(alpha * 0.42).toFixed(3)})`;
+          displayCtx.beginPath();
+          displayCtx.arc(cx, cy, r * 0.82, 0, Math.PI * 2);
+          displayCtx.fill();
+          displayCtx.strokeStyle = `rgba(255, 232, 150, ${(alpha * 0.9).toFixed(3)})`;
+          displayCtx.lineWidth = Math.max(1.5, scale * 0.7 * alpha);
+          displayCtx.beginPath();
+          displayCtx.arc(cx, cy, r, 0, Math.PI * 2);
+          displayCtx.stroke();
+          displayCtx.restore();
+        }
+      }
+
       // Círculo de ángulo mientras se apunta un láser (igual al de la gravedad)
       const aim = laserDragRef.current;
       const laser = aim?.moved ? engine.getLaserAim(aim.key) : null;
@@ -2600,10 +4396,12 @@ export function SandCanvas({
         displayCtx.setLineDash([Math.max(3, strokeScale * 1.15), Math.max(2, strokeScale * 0.85)]);
         for (const w of waitingTilesRef.current.values()) {
           const [r, g, b] = w.rgb;
+          const isForgeWait = w.kind === 'snapshot' && w.snapshot.kind === 'forge';
+          const wTop = isForgeWait ? w.top - TILE_SIZE : w.top;
           const rx = (w.left - v.panX) * scaleX;
-          const ry = (w.top - v.panY) * scaleY;
-          const rw = TILE_SIZE * scaleX;
-          const rh = TILE_SIZE * scaleY;
+          const ry = (wTop - v.panY) * scaleY;
+          const rw = (isForgeWait ? TILE_SIZE * 2 : TILE_SIZE) * scaleX;
+          const rh = (isForgeWait ? TILE_SIZE * 2 : TILE_SIZE) * scaleY;
           const inset = Math.min(rw, rh) * 0.08;
           displayCtx.strokeStyle = 'rgba(14, 13, 11, 0.72)';
           displayCtx.lineWidth = Math.max(2.2, strokeScale * 0.55);
@@ -2615,8 +4413,123 @@ export function SandCanvas({
         displayCtx.restore();
       }
 
+      // Selector: área punteada activa, rectángulo mientras se arrastra y vista previa de copiar/mover
+      {
+        const sel = selectorRef.current;
+        const scaleX = cw / viewW;
+        const scaleY = ch / viewH;
+        const strokeScale = Math.min(scaleX, scaleY);
+        const dashA = Math.max(4, strokeScale * 1.4);
+        const dashB = Math.max(3, strokeScale * 1.1);
+        const drawDashedBox = (
+          left: number,
+          top: number,
+          w: number,
+          h: number,
+          stroke: string,
+          fill: string | null,
+          lineWidth: number
+        ) => {
+          const rx = (left - v.panX) * scaleX;
+          const ry = (top - v.panY) * scaleY;
+          const rw = w * scaleX;
+          const rh = h * scaleY;
+          displayCtx.save();
+          if (fill) {
+            displayCtx.fillStyle = fill;
+            displayCtx.fillRect(rx, ry, rw, rh);
+          }
+          displayCtx.setLineDash([dashA, dashB]);
+          displayCtx.lineDashOffset = -(now * 0.015);
+          displayCtx.strokeStyle = 'rgba(10, 10, 10, 0.75)';
+          displayCtx.lineWidth = lineWidth + 1.4;
+          displayCtx.strokeRect(rx, ry, rw, rh);
+          displayCtx.strokeStyle = stroke;
+          displayCtx.lineWidth = lineWidth;
+          displayCtx.strokeRect(rx, ry, rw, rh);
+          displayCtx.restore();
+        };
+
+        if (sel.drawing) {
+          const left = Math.min(sel.drawing.startCol, sel.drawing.curCol);
+          const right = Math.max(sel.drawing.startCol, sel.drawing.curCol);
+          const top = Math.min(sel.drawing.startRow, sel.drawing.curRow);
+          const bottom = Math.max(sel.drawing.startRow, sel.drawing.curRow);
+          drawDashedBox(
+            left,
+            top,
+            right - left + TILE_SIZE,
+            bottom - top + TILE_SIZE,
+            'rgba(245, 204, 71, 0.96)',
+            'rgba(245, 204, 71, 0.1)',
+            Math.max(1.5, strokeScale * 0.36)
+          );
+        } else if (sel.selection) {
+          const sRect = sel.selection;
+          const isMovingSource = sel.pending?.mode === 'move';
+          drawDashedBox(
+            sRect.left,
+            sRect.top,
+            sRect.right - sRect.left + TILE_SIZE,
+            sRect.bottom - sRect.top + TILE_SIZE,
+            isMovingSource ? 'rgba(160, 166, 176, 0.7)' : 'rgba(96, 205, 255, 0.95)',
+            isMovingSource ? 'rgba(14, 13, 11, 0.32)' : 'rgba(56, 189, 248, 0.08)',
+            Math.max(1.5, strokeScale * 0.36)
+          );
+        }
+
+        const confirmEl = confirmBarRef.current;
+        if (sel.pending) {
+          const pend = sel.pending;
+          displayCtx.save();
+          for (const blk of pend.sourceBlocks) {
+            const [r, g, b] = blk.rgb;
+            const isForge = blk.snapshot.kind === 'forge';
+            const bx = (pend.destLeft + blk.relX - v.panX) * scaleX;
+            const by = (pend.destTop + blk.relY - (isForge ? TILE_SIZE : 0) - v.panY) * scaleY;
+            const bw = (isForge ? TILE_SIZE * 2 : TILE_SIZE) * scaleX;
+            const bh = (isForge ? TILE_SIZE * 2 : TILE_SIZE) * scaleY;
+            displayCtx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.58)`;
+            displayCtx.fillRect(bx, by, bw, bh);
+            displayCtx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.92)`;
+            displayCtx.lineWidth = Math.max(1, strokeScale * 0.2);
+            displayCtx.strokeRect(bx + 0.5, by + 0.5, Math.max(1, bw - 1), Math.max(1, bh - 1));
+          }
+          displayCtx.restore();
+
+          drawDashedBox(
+            pend.destLeft,
+            pend.destTop,
+            pend.wTiles,
+            pend.hTiles,
+            'rgba(74, 222, 128, 0.98)',
+            'rgba(34, 197, 94, 0.1)',
+            Math.max(1.8, strokeScale * 0.42)
+          );
+
+          if (confirmEl) {
+            const rect = displayCanvas.getBoundingClientRect();
+            const cssSx = rect.width / viewW;
+            const cssSy = rect.height / viewH;
+            const boxRight = (pend.destLeft + pend.wTiles - v.panX) * cssSx;
+            const boxBottom = (pend.destTop + pend.hTiles - v.panY) * cssSy;
+            const boxTop = (pend.destTop - v.panY) * cssSy;
+            const barW = 76;
+            const barH = 34;
+            const targetX = Math.max(8, Math.min(rect.width - barW - 8, boxRight - barW));
+            const targetY =
+              boxBottom + barH + 10 <= rect.height
+                ? boxBottom + 6
+                : Math.max(8, boxTop - barH - 6);
+            confirmEl.style.left = `${Math.round(targetX)}px`;
+            confirmEl.style.top = `${Math.round(targetY)}px`;
+          }
+        }
+      }
+
       if (
         activeTool !== null &&
+        activeTool !== 'selector' &&
         (p.inside || p.active) &&
         !pinchRef.current &&
         !panDragRef.current &&
@@ -2630,7 +4543,7 @@ export function SandCanvas({
         let top = 0;
         let drawSize = TILE_SIZE;
 
-        if (activeTool === 'wall' || activeTool === 'terrain' || activeTool === 'drill' || activeTool === 'laser' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'sieve' || activeTool === 'emitter' || activeTool === 'portal') {
+        if (activeTool === 'wall' || activeTool === 'terrain' || activeTool === 'drill' || activeTool === 'laser' || activeTool === 'bomb' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'sieve' || activeTool === 'emitter' || activeTool === 'portal' || activeTool === 'sign' || activeTool === 'gate' || activeTool === 'reducer' || activeTool === 'plant') {
           let reticleX = p.gridX;
           let reticleY = p.gridY;
           const activeAnchor = p.buildSession?.tileAnchor ?? pendingTouchRef.current?.session?.tileAnchor ?? null;
@@ -2717,11 +4630,15 @@ export function SandCanvas({
           activeTool === 'quartz' ||
           activeTool === 'iron' ||
           activeTool === 'copper' ||
+          activeTool === 'obsidian' ||
           activeTool === 'compost' ||
+          activeTool === 'fertilizer' ||
+          activeTool === 'dry_fertilizer' ||
           activeTool === 'molten_gold' ||
           activeTool === 'molten_quartz' ||
           activeTool === 'molten_iron' ||
           activeTool === 'molten_copper' ||
+          activeTool === 'molten_obsidian' ||
           activeTool === 'mud' ||
           activeTool === 'acid' ||
           activeTool === 'gas'
@@ -2743,19 +4660,27 @@ export function SandCanvas({
                         ? 'rgba(186, 198, 212, 0.92)'
                         : activeTool === 'copper'
                           ? 'rgba(232, 148, 86, 0.92)'
-                          : activeTool === 'molten_gold'
-                            ? 'rgba(255, 232, 92, 0.95)'
-                            : activeTool === 'molten_quartz'
-                              ? 'rgba(250, 198, 218, 0.95)'
-                              : activeTool === 'molten_iron'
-                                ? 'rgba(210, 102, 56, 0.95)'
-                                : activeTool === 'molten_copper'
-                                  ? 'rgba(255, 218, 158, 0.95)'
-                                  : activeTool === 'mud'
-                                    ? 'rgba(160, 112, 72, 0.92)'
-                                    : activeTool === 'compost'
-                                    ? 'rgba(72, 138, 62, 0.9)'
-                                    : 'rgba(200, 230, 80, 0.9)';
+                          : activeTool === 'obsidian'
+                            ? 'rgba(148, 52, 68, 0.92)'
+                            : activeTool === 'molten_gold'
+                              ? 'rgba(255, 232, 92, 0.95)'
+                              : activeTool === 'molten_quartz'
+                                ? 'rgba(250, 198, 218, 0.95)'
+                                : activeTool === 'molten_iron'
+                                  ? 'rgba(210, 102, 56, 0.95)'
+                                  : activeTool === 'molten_copper'
+                                    ? 'rgba(255, 218, 158, 0.95)'
+                                    : activeTool === 'molten_obsidian'
+                                      ? 'rgba(214, 62, 56, 0.95)'
+                                      : activeTool === 'mud'
+                                        ? 'rgba(160, 112, 72, 0.92)'
+                                        : activeTool === 'compost'
+                                          ? 'rgba(72, 138, 62, 0.9)'
+                                          : activeTool === 'fertilizer'
+                                            ? 'rgba(138, 96, 56, 0.92)'
+                                            : activeTool === 'dry_fertilizer'
+                                              ? 'rgba(198, 174, 138, 0.92)'
+                                              : 'rgba(200, 230, 80, 0.9)';
           displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
         } else if (activeTool === 'mix') {
@@ -2790,6 +4715,19 @@ export function SandCanvas({
           displayCtx.fillStyle = 'rgba(168, 161, 152, 0.2)';
           displayCtx.fillRect(rx, ry, rw, rh);
           displayCtx.strokeStyle = p.active ? '#f2ece1' : 'rgba(220, 213, 201, 0.88)';
+          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+        } else if (activeTool === 'bomb') {
+          // Marco 3×3 punteado indicando el radio de explosión y cuadro 5×5 de la bomba
+          displayCtx.save();
+          displayCtx.setLineDash([4, 3]);
+          displayCtx.strokeStyle = 'rgba(249, 115, 22, 0.75)';
+          displayCtx.lineWidth = Math.max(1.1, strokeScale * 0.25);
+          displayCtx.strokeRect(rx - rw, ry - rh, rw * 3, rh * 3);
+          displayCtx.restore();
+          displayCtx.fillStyle = 'rgba(249, 115, 22, 0.2)';
+          displayCtx.fillRect(rx, ry, rw, rh);
+          displayCtx.strokeStyle = p.active ? '#fff0d6' : 'rgba(255, 168, 88, 0.95)';
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
           displayCtx.strokeRect(rx, ry, rw, rh);
         } else if (activeTool === 'terrain') {
@@ -2958,6 +4896,89 @@ export function SandCanvas({
           displayCtx.strokeStyle = 'rgba(242, 242, 240, 0.92)';
           displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.36);
           displayCtx.strokeRect(rx, ry, rw, rh);
+        } else if (activeTool === 'gate') {
+          displayCtx.fillStyle = 'rgba(28, 28, 34, 0.72)';
+          displayCtx.fillRect(rx, ry, rw, rh);
+          displayCtx.strokeStyle = p.active ? '#f2ece1' : 'rgba(176, 184, 196, 0.9)';
+          displayCtx.lineWidth = Math.max(1.3, strokeScale * 0.34);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+          displayCtx.strokeStyle = '#ef4444';
+          displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.42);
+          displayCtx.beginPath();
+          displayCtx.moveTo(rx + rw * 0.18, ry + rh * 0.18);
+          displayCtx.lineTo(rx + rw * 0.82, ry + rh * 0.82);
+          displayCtx.moveTo(rx + rw * 0.82, ry + rh * 0.18);
+          displayCtx.lineTo(rx + rw * 0.18, ry + rh * 0.82);
+          displayCtx.stroke();
+        } else if (activeTool === 'plant') {
+          displayCtx.fillStyle = 'rgba(74, 152, 62, 0.28)';
+          displayCtx.fillRect(rx, ry, rw, rh);
+          displayCtx.strokeStyle = p.active ? '#f2ece1' : 'rgba(116, 206, 94, 0.92)';
+          displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.34);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+          displayCtx.fillStyle = 'rgba(92, 178, 70, 0.85)';
+          displayCtx.fillRect(rx + rw * 0.4, ry, rw * 0.2, rh);
+          displayCtx.fillRect(rx + rw * 0.18, ry + rh * 0.22, rw * 0.24, rh * 0.22);
+          displayCtx.fillRect(rx + rw * 0.58, ry + rh * 0.56, rw * 0.24, rh * 0.22);
+        } else if (activeTool === 'reducer') {
+          const rW = propsRef.current.reducerWidth;
+          const rO = p.buildSession?.tileAnchor?.reducerOrient ?? propsRef.current.reducerOrientation;
+          for (let ly = 0; ly < TILE_SIZE; ly++) {
+            for (let lx = 0; lx < TILE_SIZE; lx++) {
+              if (SandEngine.isReducerWallPixel(lx, ly, rW, rO)) {
+                const isEnd = rO === 'vertical' ? ly === 0 || ly === TILE_SIZE - 1 : lx === 0 || lx === TILE_SIZE - 1;
+                displayCtx.fillStyle = isEnd ? 'rgba(244, 198, 76, 0.72)' : 'rgba(114, 168, 198, 0.56)';
+                displayCtx.fillRect(rx + lx * scaleX, ry + ly * scaleY, scaleX, scaleY);
+              }
+            }
+          }
+          displayCtx.strokeStyle = p.active ? '#f2ece1' : 'rgba(114, 168, 198, 0.9)';
+          displayCtx.lineWidth = Math.max(1.2, strokeScale * 0.32);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+        } else if (activeTool === 'sign') {
+          const sdSign = signDragRef.current;
+          if (sdSign) {
+            const minLeft = Math.min(sdSign.startLeft, sdSign.curLeft);
+            const maxLeft = Math.max(sdSign.startLeft, sdSign.curLeft);
+            const minTop = Math.min(sdSign.startTop, sdSign.curTop);
+            const maxTop = Math.max(sdSign.startTop, sdSign.curTop);
+            const sx = (minLeft - v.panX) * scaleX;
+            const sy = (minTop - v.panY) * scaleY;
+            const sw = (maxLeft - minLeft + TILE_SIZE) * scaleX;
+            const sh = (maxTop - minTop + TILE_SIZE) * scaleY;
+            displayCtx.fillStyle = 'rgba(18, 12, 26, 0.52)';
+            displayCtx.fillRect(sx, sy, sw, sh);
+            displayCtx.strokeStyle = '#c084fc';
+            displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.36);
+            displayCtx.strokeRect(sx, sy, sw, sh);
+
+            const cols = Math.round((maxLeft - minLeft) / TILE_SIZE) + 1;
+            const rows = Math.round((maxTop - minTop) / TILE_SIZE) + 1;
+            if (cols > 1 || rows > 1) {
+              const label = `${cols}×${rows}`;
+              const fontPx = Math.max(10, Math.min(13, strokeScale * 2.8));
+              displayCtx.font = `600 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+              const pad = 4;
+              const tw = displayCtx.measureText(label).width + pad * 2;
+              const th = fontPx + 6;
+              const lx = sx + sw - tw - 4;
+              const ly = sy + sh - th - 4;
+              if (sw > tw + 8 && sh > th + 8) {
+                displayCtx.fillStyle = 'rgba(16, 12, 20, 0.85)';
+                displayCtx.fillRect(lx, ly, tw, th);
+                displayCtx.fillStyle = '#e9d5ff';
+                displayCtx.textAlign = 'center';
+                displayCtx.textBaseline = 'middle';
+                displayCtx.fillText(label, lx + tw * 0.5, ly + th * 0.5);
+              }
+            }
+          } else {
+            displayCtx.fillStyle = 'rgba(18, 12, 26, 0.45)';
+            displayCtx.fillRect(rx, ry, rw, rh);
+            displayCtx.strokeStyle = p.active ? '#c084fc' : 'rgba(168, 85, 247, 0.92)';
+            displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.36);
+            displayCtx.strokeRect(rx, ry, rw, rh);
+          }
         } else if (activeTool === 'hand') {
           displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 1)]);
           displayCtx.strokeStyle = 'rgba(242, 236, 225, 0.6)';
@@ -3044,13 +5065,101 @@ export function SandCanvas({
   }, []);
 
   return (
-    <canvas
-      ref={displayCanvasRef}
-      aria-label={`Área de simulación pixel art ${gridWidth} por ${gridHeight}`}
-      className="absolute inset-0 block h-full w-full pixelated touch-none select-none focus-visible:outline-none"
-      style={{
-        touchAction: 'none',
-      }}
-    />
+    <>
+      <canvas
+        ref={displayCanvasRef}
+        aria-label={`Área de simulación pixel art ${gridWidth} por ${gridHeight}`}
+        className="absolute inset-0 block h-full w-full pixelated touch-none select-none focus-visible:outline-none"
+        style={{
+          touchAction: 'none',
+        }}
+      />
+
+      {selectorUi.awaiting && !selectorUi.pendingMode && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-[#151618]/92 border border-[#4a4f57] px-2.5 py-1 text-[11px] font-medium text-[#f2ece1] shadow-lg whitespace-nowrap">
+          {selectorUi.awaiting === 'copy'
+            ? 'Pulsa dónde colocar la copia'
+            : 'Pulsa dónde mover los bloques'}
+        </div>
+      )}
+
+      {selectorUi.popup && (
+        <div
+          role="menu"
+          aria-label="Opciones de selección"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ left: `${selectorUi.popup.x}px`, top: `${selectorUi.popup.y}px` }}
+          className="absolute z-40 min-w-[158px] bg-[#151618] border border-[#4a4f57] p-1 shadow-[0_14px_30px_rgba(0,0,0,0.7)] flex flex-col gap-0.5"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => selectorActionsRef.current?.chooseAction('copy')}
+            disabled={selectorUi.blockCount === 0}
+            className="min-h-[32px] px-2.5 flex items-center gap-2 text-xs text-[#f2ece1] hover:bg-[#2a2d32] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-left"
+          >
+            <Copy className="w-3.5 h-3.5 text-[#60cdff] shrink-0" aria-hidden="true" />
+            <span>Copiar</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => selectorActionsRef.current?.chooseAction('move')}
+            disabled={selectorUi.blockCount === 0}
+            className="min-h-[32px] px-2.5 flex items-center gap-2 text-xs text-[#f2ece1] hover:bg-[#2a2d32] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-left"
+          >
+            <Move className="w-3.5 h-3.5 text-[#e5a94c] shrink-0" aria-hidden="true" />
+            <span>Mover</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => selectorActionsRef.current?.deleteSelection()}
+            disabled={selectorUi.blockCount === 0}
+            className="min-h-[32px] px-2.5 flex items-center gap-2 text-xs text-[#fca5a5] hover:bg-[#3a1f1f] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-left"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Borrar bloques</span>
+          </button>
+          <div className="my-0.5 border-t border-[#2c2f36]" aria-hidden="true" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => selectorActionsRef.current?.cancelAll()}
+            className="min-h-[30px] px-2.5 flex items-center gap-2 text-xs text-[#a89e8f] hover:bg-[#23252a] hover:text-[#f2ece1] transition-colors text-left"
+          >
+            <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Cancelar</span>
+          </button>
+        </div>
+      )}
+
+      {selectorUi.pendingMode && (
+        <div
+          ref={confirmBarRef}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute z-40 flex items-center gap-1 bg-[#151618]/95 border border-[#4a4f57] p-1 shadow-[0_10px_24px_rgba(0,0,0,0.7)]"
+        >
+          <button
+            type="button"
+            onClick={() => selectorActionsRef.current?.confirmPending()}
+            title="Confirmar ubicación"
+            aria-label="Confirmar ubicación"
+            className="w-7 h-7 flex items-center justify-center bg-[#22c55e] hover:bg-[#16a34a] text-[#052e16] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac]"
+          >
+            <Check className="w-4 h-4" strokeWidth={3} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => selectorActionsRef.current?.cancelPending()}
+            title="Cancelar"
+            aria-label="Cancelar"
+            className="w-7 h-7 flex items-center justify-center bg-[#1e2024] hover:bg-[#2d3036] text-[#d5ccbe] border border-[#3a3f47] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </>
   );
 }

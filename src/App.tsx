@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowDown,
+  BookOpen,
+  BoxSelect,
   BrickWall,
   Check,
   ChevronDown,
@@ -29,6 +31,7 @@ import {
 import { SandCanvas, type SandCanvasIO } from './components/SandCanvas';
 import { decodeLevel } from './sim/levelCodec';
 import {
+  SandEngine,
   TERRAIN_LIFE,
   SAND,
   SNOW,
@@ -40,12 +43,16 @@ import {
   QUARTZ,
   IRON,
   COPPER,
+  OBSIDIAN,
   COMPOST,
+  FERTILIZER,
+  DRY_FERTILIZER,
   MUD,
   MOLTEN_GOLD,
   MOLTEN_QUARTZ,
   MOLTEN_IRON,
   MOLTEN_COPPER,
+  MOLTEN_OBSIDIAN,
   WATER,
   OIL,
   LAVA,
@@ -62,9 +69,11 @@ import {
   DEFAULT_OBJECT_WIDTH,
   MAX_GRID_SIZE,
   MAX_OBJECT_SIZE,
+  MAX_SIGN_FONT_SIZE,
   MAX_TOOL_SIZE,
   MIN_GRID_SIZE,
   MIN_OBJECT_SIZE,
+  MIN_SIGN_FONT_SIZE,
   MIN_TOOL_SIZE,
   TILE_SIZE,
   type FilterElement,
@@ -75,6 +84,9 @@ import {
   type ForgeMetal,
   type HoverInfo,
   type EraseTarget,
+  type PickedBlockConfig,
+  type ReducerOrientation,
+  type ReducerWidth,
   type SimStats,
   type ToolMode,
 } from './sim/types';
@@ -98,6 +110,10 @@ const TOOLBAR_MODE_OPTIONS: { id: ToolbarMode; label: string }[] = [
 const TOOL_OPTIONS: ToolOption[] = [
   { id: 'wall', label: 'Muro', keyHint: '2', description: 'Barrera sólida fija de 5 × 5 px' },
   { id: 'laser', label: 'Láser', keyHint: 'L', description: 'Clic: encender. Arrastrar: apuntar. Rompe terreno' },
+  { id: 'bomb', label: 'Bomba', keyHint: 'X', description: 'Clic: parpadea 3 veces (1/s) y explota en 3×3 (5s de terreno). Lava u otra explosión la activan (2s)' },
+  { id: 'gate', label: 'Compuerta', keyHint: '', description: 'Bloquea o deja pasar todo tipo de partículas; clic para abrir o cerrar' },
+  { id: 'reducer', label: 'Reductor', keyHint: '', description: 'Paso simétrico regulable de 1 a 4 px; arrastra para orientar y clic para cambiar ancho' },
+  { id: 'plant', label: 'Planta', keyHint: '', description: 'Enredadera vertical que deja pasar partículas; se rompe en cascada con taladro o láser y suelta hojas y mix' },
   { id: 'terrain', label: 'Terreno', keyHint: 'T', description: 'Bloque de 5 × 5 px que se rompe con el taladro' },
   { id: 'forge', label: 'Forja', keyHint: '', description: 'Convierte metal líquido en objetos; arrastra para orientar la salida' },
   { id: 'hopper', label: 'Tolva', keyHint: '4', description: 'Arrastra para trazar el recorrido; mueve sólidos, líquidos o gases' },
@@ -105,6 +121,7 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'conveyor', label: 'Cinta', keyHint: '3', description: 'Cinta fija 5 × 5 px; arrastra para darle dirección y opcionalmente filtra elementos' },
   { id: 'emitter', label: 'Agujero', keyHint: 'A', description: 'Agujero negro (elimina lo que entra) o blanco (crea el elemento elegido)' },
   { id: 'portal', label: 'Portal', keyHint: 'P', description: 'Un toque crea la entrada azul y el siguiente la salida roja' },
+  { id: 'sign', label: 'Cartel', keyHint: '', description: 'Capa de fondo con texto; arrastra para llenar un área rectangular y clic para editar' },
   { id: 'sand', label: 'Arena', keyHint: '1', description: 'Granos que caen y se hunden en el agua' },
   { id: 'water', label: 'Agua', keyHint: '6', description: 'Líquido que fluye y se nivela' },
   { id: 'snow', label: 'Nieve', keyHint: '7', description: 'Cae lento en aire y se hunde suave en agua' },
@@ -119,25 +136,30 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'quartz', label: 'Cuarzo', keyHint: 'D', description: 'Cristal claro (dureza 4); flota en lava y se funde en Cuarzo Liq' },
   { id: 'iron', label: 'Hierro', keyHint: 'F', description: 'Metal gris (dureza 9); flota en lava y se funde en Hierro Liq' },
   { id: 'copper', label: 'Cobre', keyHint: 'B', description: 'Metal cobrizo (dureza 6); flota en lava y se funde en Cobre Liq' },
+  { id: 'obsidian', label: 'Obsidiana', keyHint: '', description: 'Vidrio volcánico negro con tonos rojizos (terreno 1000); inmune al ácido, se hunde en agua y se funde en lava' },
   { id: 'compost', label: 'Compost', keyHint: '5', description: 'Granos verde oscuro que caen pesados como el carbón' },
+  { id: 'fertilizer', label: 'Abono', keyHint: '', description: 'Se crea con compost + lodo; nutre la planta y las hojas lo atraviesan. Con mix brota una planta tras 5-10 s' },
+  { id: 'dry_fertilizer', label: 'Abono seco', keyHint: '', description: 'Abono agotado por la planta; las hojas lo atraviesan y se destruye si muere la planta conectada' },
   { id: 'mud', label: 'Lodo', keyHint: 'N', description: 'Líquido muy espeso color café; inmune a fuego y lava' },
   { id: 'molten_gold', label: 'Oro Liq', keyHint: 'Y', description: 'Oro fundido (dureza 9); se hunde en lava' },
   { id: 'molten_quartz', label: 'Cuarzo Liq', keyHint: 'E', description: 'Cuarzo fundido (dureza 4); se hunde en lava' },
   { id: 'molten_iron', label: 'Hierro Liq', keyHint: 'V', description: 'Hierro fundido (dureza 9); se hunde en lava' },
   { id: 'molten_copper', label: 'Cobre Liq', keyHint: 'W', description: 'Cobre fundido (dureza 6); se hunde en lava' },
+  { id: 'molten_obsidian', label: 'Obsidiana Liq', keyHint: '', description: 'Obsidiana fundida (terreno 1000); inmune al ácido y se hunde en agua y lava' },
   { id: 'acid', label: 'Ácido', keyHint: 'I', description: 'Disuelve partículas y se convierte en gas' },
   { id: 'gas', label: 'Gas', keyHint: 'G', description: 'Sube, se acumula y estalla con fuego o lava' },
   { id: 'hand', label: 'Mano', keyHint: '0', description: 'Recoge y mueve elementos sueltos y objetos' },
   { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra muros, elementos y objetos' },
   { id: 'drill', label: 'Taladro', keyHint: 'Q', description: 'Pulsa o mantén pulsado sobre un terreno para perforarlo' },
+  { id: 'selector', label: 'Selector', keyHint: 'S', description: 'Clic en bloque para copiar su ajuste; arrastra para seleccionar, mover, copiar o borrar bloques' },
   { id: 'object', label: 'Objeto', keyHint: 'J', description: 'Clic: crea un bloque rígido físico (peso de arena)' },
 ];
 
-const BUILD_TOOL_IDS: ToolMode[] = ['wall', 'terrain', 'laser', 'hopper', 'sieve', 'conveyor', 'emitter', 'portal', 'forge'];
-const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'rock', 'gold', 'quartz', 'iron', 'copper', 'compost'];
-const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'molten_gold', 'molten_quartz', 'molten_iron', 'molten_copper', 'acid', 'mud'];
+const BUILD_TOOL_IDS: ToolMode[] = ['wall', 'terrain', 'laser', 'bomb', 'gate', 'reducer', 'plant', 'hopper', 'sieve', 'conveyor', 'emitter', 'portal', 'forge', 'sign'];
+const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'rock', 'gold', 'quartz', 'iron', 'copper', 'obsidian', 'compost', 'fertilizer', 'dry_fertilizer'];
+const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'molten_gold', 'molten_quartz', 'molten_iron', 'molten_copper', 'molten_obsidian', 'acid', 'mud'];
 const GAS_ELEMENT_IDS: ToolMode[] = ['steam', 'gas'];
-const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'object'];
+const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'selector', 'object'];
 
 const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'sand', label: 'Arena', color: '#e5b869' },
@@ -150,7 +172,10 @@ const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'quartz', label: 'Cuarzo', color: '#e8e0f4' },
   { id: 'iron', label: 'Hierro', color: '#98a2b0' },
   { id: 'copper', label: 'Cobre', color: '#d48048' },
+  { id: 'obsidian', label: 'Obsidiana', color: '#4a1f28' },
   { id: 'compost', label: 'Compost', color: '#2b5e24' },
+  { id: 'fertilizer', label: 'Abono', color: '#5a3d22' },
+  { id: 'dry_fertilizer', label: 'Abono seco', color: '#a68c6a' },
   { id: 'water', label: 'Agua', color: '#4098e0' },
   { id: 'oil', label: 'Oil', color: '#7a42b3' },
   { id: 'lava', label: 'Lava', color: '#f06622' },
@@ -158,6 +183,7 @@ const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'molten_quartz', label: 'Cuarzo Liq', color: '#f4b8cc' },
   { id: 'molten_iron', label: 'Hierro Liq', color: '#a84826' },
   { id: 'molten_copper', label: 'Cobre Liq', color: '#ffc280' },
+  { id: 'molten_obsidian', label: 'Obsidiana Liq', color: '#b82e32' },
   { id: 'acid', label: 'Ácido', color: '#b0de2c' },
   { id: 'mud', label: 'Lodo', color: '#8a5c36' },
   { id: 'steam', label: 'Vapor', color: '#c6d2dc' },
@@ -175,7 +201,10 @@ const filterElementLife: Record<FilterElement, keyof typeof TERRAIN_LIFE> = {
   quartz: QUARTZ,
   iron: IRON,
   copper: COPPER,
+  obsidian: OBSIDIAN,
   compost: COMPOST,
+  fertilizer: FERTILIZER,
+  dry_fertilizer: DRY_FERTILIZER,
   water: WATER,
   oil: OIL,
   lava: LAVA,
@@ -183,6 +212,7 @@ const filterElementLife: Record<FilterElement, keyof typeof TERRAIN_LIFE> = {
   molten_quartz: MOLTEN_QUARTZ,
   molten_iron: MOLTEN_IRON,
   molten_copper: MOLTEN_COPPER,
+  molten_obsidian: MOLTEN_OBSIDIAN,
   acid: ACID,
   mud: MUD,
   steam: STEAM,
@@ -235,7 +265,194 @@ const ELEMENT_ICON_COLOR: Partial<Record<NonNullable<ToolMode>, string>> = {
   leaves: 'text-[#72c95a] fill-current/35',
   acid: 'text-[#c4ee3a] fill-current/35',
   steam: 'text-[#a9d3f0] fill-current/35',
+  snow: 'text-[#d8efff]',
+  coal: 'text-[#9e9486]',
 };
+
+interface LogbookItem {
+  tool: NonNullable<ToolMode>;
+  name: string;
+  count?: number;
+}
+
+interface LogbookRecipe {
+  id: string;
+  sieveOnly?: boolean;
+  inputs: LogbookItem[];
+  outputs: LogbookItem[];
+  note?: string;
+}
+
+const LOGBOOK_RECIPES: LogbookRecipe[] = [
+  {
+    id: 'steam-snow',
+    inputs: [
+      { tool: 'steam', name: 'Vapor' },
+      { tool: 'snow', name: 'Nieve' },
+    ],
+    outputs: [{ tool: 'water', name: 'Agua' }],
+    note: 'La nieve no se gasta',
+  },
+  {
+    id: 'gas-snow',
+    inputs: [
+      { tool: 'gas', name: 'Gas', count: 3 },
+      { tool: 'snow', name: 'Nieve' },
+    ],
+    outputs: [{ tool: 'acid', name: 'Ácido', count: 2 }],
+    note: 'La nieve no se gasta',
+  },
+  {
+    id: 'leaves-water',
+    inputs: [
+      { tool: 'leaves', name: 'Hojas' },
+      { tool: 'water', name: 'Agua' },
+    ],
+    outputs: [{ tool: 'compost', name: 'Compost' }],
+  },
+  {
+    id: 'compost-mud',
+    inputs: [
+      { tool: 'compost', name: 'Compost' },
+      { tool: 'mud', name: 'Lodo' },
+    ],
+    outputs: [{ tool: 'fertilizer', name: 'Abono' }],
+    note: 'Consume ambos elementos',
+  },
+  {
+    id: 'fertilizer-mix',
+    inputs: [
+      { tool: 'fertilizer', name: 'Abono' },
+      { tool: 'mix', name: 'Mix' },
+    ],
+    outputs: [{ tool: 'plant', name: 'Planta' }],
+    note: 'Espera 5-10 s; consume el mix y seca el abono al crecer',
+  },
+  {
+    id: 'water-lava',
+    inputs: [
+      { tool: 'water', name: 'Agua' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'steam', name: 'Vapor' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'leaves-lava',
+    inputs: [
+      { tool: 'leaves', name: 'Hojas' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'coal', name: 'Carbón' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'gold-lava',
+    inputs: [
+      { tool: 'gold', name: 'Oro' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'molten_gold', name: 'Oro Liq' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'quartz-lava',
+    inputs: [
+      { tool: 'quartz', name: 'Cuarzo' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'molten_quartz', name: 'Cuarzo Liq' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'iron-lava',
+    inputs: [
+      { tool: 'iron', name: 'Hierro' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'molten_iron', name: 'Hierro Liq' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'copper-lava',
+    inputs: [
+      { tool: 'copper', name: 'Cobre' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'molten_copper', name: 'Cobre Liq' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'obsidian-lava',
+    inputs: [
+      { tool: 'obsidian', name: 'Obsidiana' },
+      { tool: 'lava', name: 'Lava' },
+    ],
+    outputs: [{ tool: 'molten_obsidian', name: 'Obsidiana Liq' }],
+    note: 'La lava no se gasta',
+  },
+  {
+    id: 'sieve-sand-water',
+    sieveOnly: true,
+    inputs: [
+      { tool: 'sand', name: 'Arena', count: 4 },
+      { tool: 'water', name: 'Agua', count: 1 },
+    ],
+    outputs: [
+      { tool: 'quartz', name: 'Cuarzo', count: 1 },
+      { tool: 'mud', name: 'Lodo', count: 1 },
+    ],
+    note: 'Cada 10× añade +1 Oro',
+  },
+  {
+    id: 'sieve-rock-acid',
+    sieveOnly: true,
+    inputs: [
+      { tool: 'rock', name: 'Roca', count: 4 },
+      { tool: 'acid', name: 'Ácido', count: 4 },
+    ],
+    outputs: [
+      { tool: 'iron', name: 'Hierro', count: 2 },
+      { tool: 'copper', name: 'Cobre', count: 1 },
+      { tool: 'mud', name: 'Lodo', count: 1 },
+      { tool: 'gas', name: 'Gas', count: 4 },
+    ],
+  },
+];
+
+function LogbookToken({ item, showNames }: { item: LogbookItem; showNames: boolean }) {
+  return (
+    <span className="inline-flex flex-col items-center justify-start gap-0.5 shrink-0 min-w-[24px]">
+      <span className="inline-flex items-center gap-1 h-7">
+        {item.count !== undefined && (
+          <span className="text-xs font-mono font-semibold tabular-nums text-[#f5efe4]">
+            {item.count}
+          </span>
+        )}
+        <span
+          className="w-6 h-6 flex items-center justify-center bg-[#141311] border border-[#302b25] p-0.5"
+          title={item.name}
+        >
+          <ToolIcon
+            tool={item.tool}
+            filterElements={[]}
+            emitterElement={null}
+            terrainElement="sand"
+            hopperMode="solid"
+            hopperDirection="down"
+            eraseTargets={['elements']}
+            className={`w-full h-full ${ELEMENT_ICON_COLOR[item.tool] ?? 'text-[#f5efe4]'}`}
+          />
+        </span>
+      </span>
+      {showNames && (
+        <span className="text-[10px] leading-tight text-[#b9afa0] whitespace-nowrap">
+          {item.name}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function ToolIcon({
   tool,
@@ -244,6 +461,8 @@ function ToolIcon({
   terrainElement,
   hopperMode,
   hopperDirection,
+  reducerWidth = 1,
+  reducerOrientation = 'vertical',
   eraseTargets,
   className,
 }: {
@@ -253,6 +472,8 @@ function ToolIcon({
   terrainElement: FilterElement;
   hopperMode: HopperMode;
   hopperDirection: HopperDirection;
+  reducerWidth?: ReducerWidth;
+  reducerOrientation?: ReducerOrientation;
   eraseTargets: EraseTarget[];
   className?: string;
 }) {
@@ -290,6 +511,17 @@ function ToolIcon({
         <path d="M9 4h2v10H1v-2h8Z" fill="#b4b4b8" />
         <path d="M1 4h2v2H1zM9 4h2v2H9zM1 12h2v2H1zM9 12h2v2H9z" fill="#1c1c1c" />
         <path d="M6 9 15 1" stroke="#ef3030" strokeWidth="2" />
+      </svg>
+    );
+  }
+  if (tool === 'bomb') {
+    return (
+      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
+        <path d="M8 4.2V2.6c0-.8.8-1.4 1.8-1.4" fill="none" stroke="#d4a860" strokeWidth="1.4" strokeLinecap="round" />
+        <circle cx="10.8" cy="1.7" r="1.2" fill="#ff9e3d" />
+        <circle cx="8" cy="9.2" r="5" fill="#2c2c34" stroke="#16161b" strokeWidth="1.1" />
+        <circle cx="6.2" cy="7.4" r="1.35" fill="#6f7585" />
+        <circle cx="8" cy="9.2" r="1.35" fill="#ef4444" />
       </svg>
     );
   }
@@ -426,6 +658,69 @@ function ToolIcon({
       </svg>
     );
   }
+  if (tool === 'sign') {
+    return (
+      <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="0" y="1" width="10" height="8" fill="#100c14" />
+        <rect x="0" y="1" width="10" height="1" fill="#c084fc" />
+        <rect x="0" y="8" width="10" height="1" fill="#7e22ce" />
+        <rect x="0" y="2" width="1" height="6" fill="#a855f7" />
+        <rect x="9" y="2" width="1" height="6" fill="#7e22ce" />
+        <rect x="2" y="3" width="3" height="1" fill="#f8fafc" />
+        <rect x="3" y="4" width="1" height="3" fill="#f8fafc" />
+        <rect x="6" y="4" width="2" height="1" fill="#cbd5e1" />
+        <rect x="6" y="6" width="2" height="1" fill="#cbd5e1" />
+      </svg>
+    );
+  }
+  if (tool === 'gate') {
+    return (
+      <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="0.5" y="0.5" width="9" height="9" fill="#1b1c24" stroke="#6f7785" strokeWidth="1" />
+        <rect x="1" y="1" width="1.5" height="1.5" fill="#2dd470" />
+        <rect x="7.5" y="7.5" width="1.5" height="1.5" fill="#2dd470" />
+        <path d="M2.2 2.2 7.8 7.8M7.8 2.2 2.2 7.8" stroke="#ef4444" strokeWidth="1.7" strokeLinecap="square" />
+      </svg>
+    );
+  }
+  if (tool === 'plant') {
+    return (
+      <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="4" y="0" width="2" height="10" fill="#2f6e26" />
+        <rect x="4" y="1" width="1" height="8" fill="#52a842" />
+        <rect x="1" y="2" width="3" height="2" fill="#499839" />
+        <rect x="2" y="2" width="2" height="1" fill="#77cf62" />
+        <rect x="6" y="4" width="3" height="2" fill="#3f8732" />
+        <rect x="6" y="4" width="2" height="1" fill="#77cf62" />
+        <rect x="2" y="7" width="2" height="2" fill="#499839" />
+        <rect x="7" y="1" width="1" height="1" fill="#f07ef7" />
+      </svg>
+    );
+  }
+  if (tool === 'reducer') {
+    const cells: Array<{ x: number; y: number }> = [];
+    for (let ly = 0; ly < TILE_SIZE; ly++) {
+      for (let lx = 0; lx < TILE_SIZE; lx++) {
+        if (SandEngine.isReducerWallPixel(lx, ly, reducerWidth, reducerOrientation)) {
+          cells.push({ x: lx, y: ly });
+        }
+      }
+    }
+    return (
+      <svg viewBox="0 0 5 5" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="0" y="0" width="5" height="5" fill="#141311" />
+        {cells.map((c) => {
+          const isEnd =
+            reducerOrientation === 'vertical'
+              ? c.y === 0 || c.y === TILE_SIZE - 1
+              : c.x === 0 || c.x === TILE_SIZE - 1;
+          const isBevel = c.x === 0 || c.y === 0;
+          const fill = isEnd ? (isBevel ? '#f4c64c' : '#d49e2e') : isBevel ? '#72a8c6' : '#4a7690';
+          return <rect key={`${c.x},${c.y}`} x={c.x} y={c.y} width="1" height="1" fill={fill} />;
+        })}
+      </svg>
+    );
+  }
   if (tool === 'wall') return <BrickWall className={className} aria-hidden="true" />;
   if (tool === 'water') return <Droplets className={className} aria-hidden="true" />;
   if (tool === 'snow') return <Snowflake className={className} aria-hidden="true" />;
@@ -526,7 +821,21 @@ function ToolIcon({
       </svg>
     );
   }
-  if (tool === 'molten_gold' || tool === 'molten_quartz' || tool === 'molten_iron' || tool === 'molten_copper') {
+  if (tool === 'obsidian') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="4" y="3" width="8" height="2" fill="#2e131a" />
+        <rect x="3" y="5" width="10" height="5" fill="#170c11" />
+        <rect x="2" y="10" width="12" height="3" fill="#0d070a" />
+        <rect x="4" y="5" width="4" height="3" fill="#4f1c26" />
+        <rect x="5" y="4" width="2" height="1" fill="#8f3646" />
+        <rect x="5" y="5" width="1" height="2" fill="#c96b78" />
+        <rect x="9" y="8" width="3" height="2" fill="#3a161e" />
+        <rect x="10" y="9" width="2" height="1" fill="#6b2532" />
+      </svg>
+    );
+  }
+  if (tool === 'molten_gold' || tool === 'molten_quartz' || tool === 'molten_iron' || tool === 'molten_copper' || tool === 'molten_obsidian') {
     const [top, mid, bot, hi] =
       tool === 'molten_gold'
         ? ['#ffec7a', '#ffc82e', '#d98a10', '#fff7be']
@@ -534,7 +843,9 @@ function ToolIcon({
           ? ['#ffe4ec', '#f0a6be', '#cf7896', '#fff5f8']
           : tool === 'molten_iron'
             ? ['#c86234', '#9e4422', '#6e2a16', '#e07e4a']
-            : ['#ffd69a', '#ffae66', '#e28842', '#ffebd0'];
+            : tool === 'molten_obsidian'
+              ? ['#b82c2c', '#5e161b', '#1c0a0e', '#f05c4a']
+              : ['#ffd69a', '#ffae66', '#e28842', '#ffebd0'];
     return (
       <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
         <rect x="7" y="2" width="2" height="3" fill={top} />
@@ -556,6 +867,34 @@ function ToolIcon({
         <rect x="6" y="8" width="4" height="6" fill="#3a7531" />
         <rect x="10" y="9" width="4" height="5" fill="#234d1d" />
         <rect x="7" y="10" width="2" height="2" fill="#5da651" />
+      </svg>
+    );
+  }
+  if (tool === 'fertilizer') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="6" y="3" width="3" height="2" fill="#75502d" />
+        <rect x="4" y="6" width="4" height="3" fill="#5a3d22" />
+        <rect x="9" y="5" width="3" height="3" fill="#6b4828" />
+        <rect x="2" y="9" width="4" height="5" fill="#472f19" />
+        <rect x="6" y="8" width="4" height="6" fill="#5a3d22" />
+        <rect x="10" y="9" width="4" height="5" fill="#3b2614" />
+        <rect x="7" y="10" width="2" height="2" fill="#825b36" />
+        <rect x="3" y="11" width="1" height="1" fill="#825b36" />
+      </svg>
+    );
+  }
+  if (tool === 'dry_fertilizer') {
+    return (
+      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        <rect x="6" y="3" width="3" height="2" fill="#bda37f" />
+        <rect x="4" y="6" width="4" height="3" fill="#a68c6a" />
+        <rect x="9" y="5" width="3" height="3" fill="#b39874" />
+        <rect x="2" y="9" width="4" height="5" fill="#8f7758" />
+        <rect x="6" y="8" width="4" height="6" fill="#a68c6a" />
+        <rect x="10" y="9" width="4" height="5" fill="#7e684c" />
+        <rect x="7" y="10" width="2" height="2" fill="#c9b18e" />
+        <rect x="3" y="11" width="1" height="1" fill="#c9b18e" />
       </svg>
     );
   }
@@ -581,6 +920,7 @@ function ToolIcon({
   if (tool === 'acid') return <FlaskConical className={className} aria-hidden="true" />;
   if (tool === 'gas') return <CloudShape className={className} color="#9fd62a" />;
   if (tool === 'hand') return <Hand className={className} aria-hidden="true" />;
+  if (tool === 'selector') return <BoxSelect className={className} aria-hidden="true" />;
   if (tool === 'object') {
     return (
       <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
@@ -619,21 +959,31 @@ function getActiveToolStyle(id: ToolMode): string {
   if (id === 'quartz') return 'bg-[#5c566b] text-[#ffffff] border-[#e8e0f4]';
   if (id === 'iron') return 'bg-[#464e5c] text-[#f0f4f8] border-[#98a2b0]';
   if (id === 'copper') return 'bg-[#6e381c] text-[#ffebd9] border-[#e89c62]';
+  if (id === 'obsidian') return 'bg-[#1a0d12] text-[#f5d5dc] border-[#782c3a]';
   if (id === 'molten_gold') return 'bg-[#d99a14] text-[#241502] border-[#ffec7a]';
   if (id === 'molten_quartz') return 'bg-[#c97e98] text-[#240a14] border-[#ffd8e4]';
   if (id === 'molten_iron') return 'bg-[#7a3118] text-[#ffeadc] border-[#c86234]';
   if (id === 'molten_copper') return 'bg-[#f09e54] text-[#2b1404] border-[#ffd69a]';
+  if (id === 'molten_obsidian') return 'bg-[#5c161b] text-[#ffe2de] border-[#c43a36]';
   if (id === 'compost') return 'bg-[#1a3817] text-[#dff2db] border-[#4f9444]';
+  if (id === 'fertilizer') return 'bg-[#3d2916] text-[#f4e4cf] border-[#825b36]';
+  if (id === 'dry_fertilizer') return 'bg-[#7d684c] text-[#fff8ee] border-[#c4aa86]';
   if (id === 'emitter') return 'bg-[#2a2d32] text-[#f2ece1] border-[#f2f2f0]';
   if (id === 'mud') return 'bg-[#4a2f1c] text-[#f6e6d6] border-[#a5754c]';
   if (id === 'sieve') return 'bg-[#f4c2b0] text-[#2a1710] border-[#ffe0d4]';
   if (id === 'acid') return 'bg-[#b0de2c] text-[#1b2405] border-[#d4f573]';
   if (id === 'gas') return 'bg-[#20260f] text-[#eef7c4] border-[#9fd62a]';
   if (id === 'portal') return 'bg-[#141a2e] text-[#f2ece1] border-[#3b82f6]';
+  if (id === 'sign') return 'bg-[#191026] text-[#f3e8ff] border-[#a855f7]';
   if (id === 'wall') return 'bg-[#d9d2c7] text-[#171411] border-[#e6e0d6]';
   if (id === 'conveyor') return 'bg-[#2a2d32] text-[#f2ece1] border-[#9298a2]';
   if (id === 'hopper') return 'bg-[#7d8590] text-[#111316] border-[#a6aeb8]';
   if (id === 'eraser') return 'bg-[#26272b] text-[#f2ece1] border-[#9aa0aa]';
+  if (id === 'selector') return 'bg-[#1a3040] text-[#e0f4ff] border-[#60cdff]';
+  if (id === 'bomb') return 'bg-[#381d14] text-[#ffedd5] border-[#f97316]';
+  if (id === 'gate') return 'bg-[#2a161a] text-[#f5efe4] border-[#ef4444]';
+  if (id === 'reducer') return 'bg-[#1b2b36] text-[#f5efe4] border-[#72a8c6]';
+  if (id === 'plant') return 'bg-[#1e3d1a] text-[#e6f7e2] border-[#66c052]';
   if (id === 'object') return 'bg-[#e5a94c] text-[#17130d] border-[#f5d08a]';
   return 'bg-[#e5a94c] text-[#17130d] border-[#e5a94c]';
 }
@@ -781,6 +1131,10 @@ export default function App() {
   const [handSizeMode, setHandSizeMode] = useState<'default' | 'exact'>('default');
   const [handExactSize, setHandExactSize] = useState(DEFAULT_HAND_EXACT_SIZE);
   const [handExactInput, setHandExactInput] = useState(String(DEFAULT_HAND_EXACT_SIZE));
+  const [handFilterElements, setHandFilterElements] = useState<FilterElement[]>(() =>
+    FILTER_OPTIONS.map((o) => o.id)
+  );
+  const [handMenuTab, setHandMenuTab] = useState<FilterCategory>('solid');
   const [objectMenuOpen, setObjectMenuOpen] = useState(false);
   const objectWrapRef = useRef<HTMLDivElement | null>(null);
   const [objectWidth, setObjectWidth] = useState(DEFAULT_OBJECT_WIDTH);
@@ -793,6 +1147,10 @@ export default function App() {
   const forgeWrapRef = useRef<HTMLDivElement | null>(null);
   const [hopperMenuOpen, setHopperMenuOpen] = useState(false);
   const hopperWrapRef = useRef<HTMLDivElement | null>(null);
+  const [reducerWidth, setReducerWidth] = useState<ReducerWidth>(1);
+  const [reducerOrientation, setReducerOrientation] = useState<ReducerOrientation>('vertical');
+  const [reducerMenuOpen, setReducerMenuOpen] = useState(false);
+  const reducerWrapRef = useRef<HTMLDivElement | null>(null);
   const toolHoldTimerRef = useRef<number | null>(null);
   const toolHoldStartRef = useRef<{ id: ToolMode; x: number; y: number } | null>(null);
   const toolSuppressClickRef = useRef<ToolMode | null>(null);
@@ -814,6 +1172,9 @@ export default function App() {
   const canvasIoRef = useRef<SandCanvasIO | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [ioDialog, setIoDialog] = useState<'export' | 'import' | null>(null);
+  const [showLogbook, setShowLogbook] = useState(false);
+  const [logbookShowNames, setLogbookShowNames] = useState(false);
+  const [editingSign, setEditingSign] = useState<{ tx: number; ty: number; text: string; fontSize: number } | null>(null);
   const [exportText, setExportText] = useState('');
   const [exportCopied, setExportCopied] = useState(false);
   const [importText, setImportText] = useState('');
@@ -835,12 +1196,16 @@ export default function App() {
     quartzCount: 0,
     ironCount: 0,
     copperCount: 0,
+    obsidianCount: 0,
     compostCount: 0,
+    fertilizerCount: 0,
+    dryFertilizerCount: 0,
     mudCount: 0,
     moltenGoldCount: 0,
     moltenQuartzCount: 0,
     moltenIronCount: 0,
     moltenCopperCount: 0,
+    moltenObsidianCount: 0,
     acidCount: 0,
     gasCount: 0,
     wallCount: 0,
@@ -851,7 +1216,12 @@ export default function App() {
     filterCount: 0,
     holeCount: 0,
     portalCount: 0,
+    signCount: 0,
+    gateCount: 0,
+    reducerCount: 0,
+    plantCount: 0,
     heldCount: 0,
+    heldBreakdown: [],
   });
 
   const handSize = handSizeMode === 'default' ? DEFAULT_HAND_SIZE : handExactSize;
@@ -1332,6 +1702,7 @@ export default function App() {
     setFilterMenuOpen(false);
     setHopperMenuOpen(false);
     setForgeMenuOpen(false);
+    setReducerMenuOpen(false);
   }, []);
 
   const openToolMenu = useCallback(
@@ -1346,6 +1717,7 @@ export default function App() {
       else if (id === 'conveyor') setFilterMenuOpen(true);
       else if (id === 'hopper') setHopperMenuOpen(true);
       else if (id === 'forge') setForgeMenuOpen(true);
+      else if (id === 'reducer') setReducerMenuOpen(true);
     },
     [closeAllToolMenus]
   );
@@ -1374,6 +1746,27 @@ export default function App() {
     );
   }, []);
 
+  const handleToggleHandFilterElement = useCallback((el: FilterElement) => {
+    setHandFilterElements((prev) =>
+      prev.includes(el) ? prev.filter((e) => e !== el) : [...prev, el]
+    );
+  }, []);
+
+  const handleToggleHandFilterCategory = useCallback((cat: FilterCategory) => {
+    const catIds = FILTER_OPTIONS.filter((o) => getFilterCategory(o.id) === cat).map((o) => o.id);
+    setHandFilterElements((prev) => {
+      const allSelected = catIds.every((id) => prev.includes(id));
+      if (allSelected) {
+        return prev.filter((id) => !catIds.includes(id));
+      }
+      const next = [...prev];
+      for (const id of catIds) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+  }, []);
+
   const handleChooseEmitterElement = useCallback((el: FilterElement) => {
     setEmitterElement(el);
     setEmitterMenuOpen(false);
@@ -1395,6 +1788,60 @@ export default function App() {
     setHopperMode(mode);
     setHopperMenuOpen(false);
   }, []);
+
+  const handlePickStaticBlock = useCallback(
+    (config: PickedBlockConfig) => {
+      closeAllToolMenus();
+      if (config.tool === 'wall') {
+        setTool('wall');
+      } else if (config.tool === 'terrain') {
+        setTerrainElement(config.element);
+        setTerrainMenuTab(getFilterCategory(config.element));
+        setTool('terrain');
+      } else if (config.tool === 'laser') {
+        setTool('laser');
+      } else if (config.tool === 'bomb') {
+        setTool('bomb');
+      } else if (config.tool === 'conveyor') {
+        setFilterElements(config.filterElements);
+        if (config.filterElements.length > 0) {
+          setFilterMenuTab(getFilterCategory(config.filterElements[0]));
+        }
+        setTool('conveyor');
+      } else if (config.tool === 'sieve') {
+        setTool('sieve');
+      } else if (config.tool === 'hopper') {
+        setHopperMode(config.mode);
+        setTool('hopper');
+      } else if (config.tool === 'emitter') {
+        if (config.element === null) {
+          setHoleWhite(false);
+        } else {
+          setHoleWhite(true);
+          setEmitterElement(config.element);
+          setEmitterMenuTab(getFilterCategory(config.element));
+        }
+        setTool('emitter');
+      } else if (config.tool === 'portal') {
+        setTool('portal');
+      } else if (config.tool === 'forge') {
+        setForgeShape(config.shape);
+        setForgeMetal(config.metal);
+        setTool('forge');
+      } else if (config.tool === 'sign') {
+        setTool('sign');
+      } else if (config.tool === 'gate') {
+        setTool('gate');
+      } else if (config.tool === 'reducer') {
+        setReducerWidth(config.width);
+        setReducerOrientation(config.orient);
+        setTool('reducer');
+      } else if (config.tool === 'plant') {
+        setTool('plant');
+      }
+    },
+    [closeAllToolMenus]
+  );
 
   const handleSelectToolbarMode = useCallback((next: ToolbarMode) => {
     setToolbarMode((prev) => {
@@ -1421,7 +1868,7 @@ export default function App() {
 
   // Close inline toolbar popovers when clicking outside them
   useEffect(() => {
-    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !toolbarMenuOpen && !terrainMenuOpen && !forgeMenuOpen) return;
+    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !toolbarMenuOpen && !terrainMenuOpen && !forgeMenuOpen && !reducerMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (terrainMenuOpen && terrainWrapRef.current && !terrainWrapRef.current.contains(target)) {
@@ -1448,13 +1895,16 @@ export default function App() {
       if (hopperMenuOpen && hopperWrapRef.current && !hopperWrapRef.current.contains(target)) {
         setHopperMenuOpen(false);
       }
+      if (reducerMenuOpen && reducerWrapRef.current && !reducerWrapRef.current.contains(target)) {
+        setReducerMenuOpen(false);
+      }
       if (toolbarMenuOpen && toolbarMenuWrapRef.current && !toolbarMenuWrapRef.current.contains(target)) {
         setToolbarMenuOpen(false);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, toolbarMenuOpen, terrainMenuOpen, forgeMenuOpen]);
+  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, toolbarMenuOpen, terrainMenuOpen, forgeMenuOpen, reducerMenuOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1470,6 +1920,8 @@ export default function App() {
       } else if (e.key === 'Escape') {
         setShowSettings(false);
         setIoDialog(null);
+        setShowLogbook(false);
+        setEditingSign(null);
         setToolbarMenuOpen(false);
         setFilterMenuOpen(false);
         setEmitterMenuOpen(false);
@@ -1478,13 +1930,19 @@ export default function App() {
         setEraserMenuOpen(false);
         setObjectMenuOpen(false);
         setTerrainMenuOpen(false);
+        setForgeMenuOpen(false);
+        setReducerMenuOpen(false);
         setTool(null);
       } else if (e.key === 'l' || e.key === 'L') {
         setTool('laser');
+      } else if (e.key === 'x' || e.key === 'X') {
+        handleSelectTool('bomb');
       } else if (e.key === 't' || e.key === 'T') {
         setTool('terrain');
       } else if (e.key === 'q' || e.key === 'Q') {
         setTool('drill');
+      } else if (e.key === 's' || e.key === 'S') {
+        handleSelectTool('selector');
       } else if (e.key === 'j' || e.key === 'J') {
         handleSelectTool('object');
       } else if (e.key === 'r' || e.key === 'R') {
@@ -1655,8 +2113,9 @@ export default function App() {
     const isTerrain = item.id === 'terrain';
     const isObject = item.id === 'object';
     const isForge = item.id === 'forge';
+    const isReducer = item.id === 'reducer';
     const hasPopup =
-      isTerrain || isConveyor || isEmitter || isHopper || item.id === 'hand' || item.id === 'eraser' || isObject || isForge;
+      isTerrain || isConveyor || isEmitter || isHopper || item.id === 'hand' || item.id === 'eraser' || isObject || isForge || isReducer;
     const sizeHint =
       item.id === 'hand'
         ? ` · ${handSize} × ${handSize} px`
@@ -1664,7 +2123,9 @@ export default function App() {
           ? ` · ${eraserSize} × ${eraserSize} px`
           : isObject
             ? ` · ${objectWidth} × ${objectHeight} px`
-            : '';
+            : isReducer
+              ? ` · ${reducerWidth} px`
+              : '';
     const popupHint = hasPopup ? ' · doble clic o mantener para opciones' : '';
     const button = (
       <button
@@ -1675,26 +2136,28 @@ export default function App() {
         aria-expanded={
           isForge
             ? forgeMenuOpen
-            : isTerrain
-            ? terrainMenuOpen
-            : isConveyor
-              ? filterMenuOpen
-              : isEmitter
-                ? emitterMenuOpen
-                : isHopper
-                  ? hopperMenuOpen
-                  : item.id === 'hand'
-                    ? handMenuOpen
-                    : item.id === 'eraser'
-                      ? eraserMenuOpen
-                      : isObject
-                        ? objectMenuOpen
-                        : undefined
+            : isReducer
+              ? reducerMenuOpen
+              : isTerrain
+                ? terrainMenuOpen
+                : isConveyor
+                  ? filterMenuOpen
+                  : isEmitter
+                    ? emitterMenuOpen
+                    : isHopper
+                      ? hopperMenuOpen
+                      : item.id === 'hand'
+                        ? handMenuOpen
+                        : item.id === 'eraser'
+                          ? eraserMenuOpen
+                          : isObject
+                            ? objectMenuOpen
+                            : undefined
         }
         title={
           isActive
-            ? `${item.label} (${item.keyHint})${sizeHint} — clic para deseleccionar${popupHint}`
-            : `${item.label} (${item.keyHint})${sizeHint} · ${item.description}${popupHint}`
+            ? `${item.label}${item.keyHint ? ` (${item.keyHint})` : ''}${sizeHint} — clic para deseleccionar${popupHint}`
+            : `${item.label}${item.keyHint ? ` (${item.keyHint})` : ''}${sizeHint} · ${item.description}${popupHint}`
         }
         onPointerDown={(e) => {
           if (!hasPopup) return;
@@ -1774,6 +2237,8 @@ export default function App() {
             terrainElement={terrainElement}
             hopperMode={hopperMode}
             hopperDirection={hopperDirection}
+            reducerWidth={reducerWidth}
+            reducerOrientation={reducerOrientation}
             eraseTargets={eraseTargets}
             className={`w-full h-full ${isActive ? '' : ELEMENT_ICON_COLOR[item.id] ?? ''}`}
           />
@@ -1802,6 +2267,8 @@ export default function App() {
     );
 
     if (item.id === 'hand') {
+      const catOptions = FILTER_OPTIONS.filter((opt) => getFilterCategory(opt.id) === handMenuTab);
+
       return (
         <div key={item.id} ref={handWrapRef} className="relative">
           {button}
@@ -1809,8 +2276,8 @@ export default function App() {
             <ViewportPopup
               anchorRef={handWrapRef}
               role="dialog"
-              ariaLabel="Tamaño de mano"
-              className="w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
+              ariaLabel="Ajustes de mano"
+              className="w-[210px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1.5"
             >
               {renderBrushSizeSection(
                 handSize,
@@ -1822,6 +2289,94 @@ export default function App() {
                 'Mano',
                 DEFAULT_HAND_SIZE
               )}
+
+              <div className="border-t border-[#2a2d33] pt-1.5 flex flex-col gap-1">
+                <div className="flex items-baseline justify-between px-0.5 select-none">
+                  <span className="text-[11px] font-semibold text-[#9e9486]">Filtrar:</span>
+                  <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">
+                    {handFilterElements.length}/{FILTER_OPTIONS.length}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 shrink-0" role="tablist" aria-label="Categoría de filtro de mano">
+                  {FILTER_TABS.map((tab) => {
+                    const tabActive = handMenuTab === tab.id;
+                    const tabOpts = FILTER_OPTIONS.filter((opt) => getFilterCategory(opt.id) === tab.id);
+                    const tabSelectedCount = tabOpts.filter((opt) => handFilterElements.includes(opt.id)).length;
+                    const allTabSelected = tabOpts.length > 0 && tabSelectedCount === tabOpts.length;
+                    const someTabSelected = tabSelectedCount > 0 && tabSelectedCount < tabOpts.length;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={tabActive}
+                        title={
+                          tabActive
+                            ? allTabSelected
+                              ? `Deseleccionar todos (${tab.label})`
+                              : `Seleccionar todos (${tab.label})`
+                            : tab.label
+                        }
+                        onClick={() => {
+                          if (tabActive) {
+                            handleToggleHandFilterCategory(tab.id);
+                          } else {
+                            setHandMenuTab(tab.id);
+                          }
+                        }}
+                        className={`h-7 px-1 flex items-center justify-center gap-1 text-[11px] font-semibold border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                          tabActive
+                            ? 'bg-[#2e3238] border-[#e5a94c] text-[#f2ece1]'
+                            : 'bg-[#1a1c1f] border-[#2e3238] text-[#9e9486] hover:border-[#525861] hover:text-[#d8d0c4]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={allTabSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = someTabSelected;
+                          }}
+                          aria-label={`Todos los ${tab.label}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => handleToggleHandFilterCategory(tab.id)}
+                          className="accent-[#e5a94c] shrink-0 w-3 h-3 cursor-pointer"
+                        />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col gap-1 max-h-[210px] overflow-y-auto pr-0.5">
+                  {catOptions.map((opt) => {
+                    const checked = handFilterElements.includes(opt.id);
+                    return (
+                      <label
+                        key={opt.id}
+                        className={`min-h-[30px] px-2 flex items-center gap-2 text-xs font-medium border cursor-pointer select-none transition-colors shrink-0 ${
+                          checked
+                            ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
+                            : 'bg-[#1a1c1f] border-[#2e3238] text-[#9aa0aa] hover:border-[#525861] hover:text-[#d5d9df]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleHandFilterElement(opt.id)}
+                          className="accent-[#e5a94c] shrink-0"
+                        />
+                        <span
+                          className="w-3 h-3 shrink-0 border border-black/30"
+                          style={{ backgroundColor: opt.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </ViewportPopup>
           )}
         </div>
@@ -1979,6 +2534,70 @@ export default function App() {
                 {([['gold', 'Oro'], ['copper', 'Cobre'], ['iron', 'Hierro'], ['quartz', 'Cuarzo']] as [ForgeMetal, string][]).map(([id, label]) => (
                   <button key={id} type="button" aria-pressed={forgeMetal === id} onClick={() => setForgeMetal(id)} className={choice(forgeMetal === id)}>
                     {label}
+                  </button>
+                ))}
+              </div>
+            </ViewportPopup>
+          )}
+        </div>
+      );
+    }
+
+    if (isReducer) {
+      const choice = (checked: boolean) =>
+        `min-h-[34px] px-2 text-xs font-medium border whitespace-nowrap ${
+          checked ? 'bg-[#72a8c6] border-[#72a8c6] text-[#0e1a22]' : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
+        }`;
+      return (
+        <div key={item.id} ref={reducerWrapRef} className="relative">
+          {button}
+          {reducerMenuOpen && (
+            <ViewportPopup
+              anchorRef={reducerWrapRef}
+              role="dialog"
+              ariaLabel="Ajustes del reductor"
+              className="w-[172px] bg-[#151618] border border-[#4a4f57] p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#d5ccbe]">Paso del reductor</span>
+                <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">{reducerWidth} px</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label="Ancho de paso">
+                {([1, 2, 3, 4] as ReducerWidth[]).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    role="radio"
+                    aria-checked={reducerWidth === w}
+                    onClick={() => {
+                      setReducerWidth(w);
+                      setReducerMenuOpen(false);
+                    }}
+                    className={choice(reducerWidth === w)}
+                  >
+                    {w} px
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10px] text-[#8d8477]">Orientación</span>
+              <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label="Orientación del paso">
+                {(
+                  [
+                    ['vertical', '↕', 'Vertical'],
+                    ['horizontal', '↔', 'Horizontal'],
+                  ] as [ReducerOrientation, string, string][]
+                ).map(([orient, sym, lbl]) => (
+                  <button
+                    key={orient}
+                    type="button"
+                    role="radio"
+                    aria-checked={reducerOrientation === orient}
+                    aria-label={lbl}
+                    title={lbl}
+                    onClick={() => setReducerOrientation(orient)}
+                    className={choice(reducerOrientation === orient)}
+                  >
+                    {sym} {lbl}
                   </button>
                 ))}
               </div>
@@ -2215,12 +2834,16 @@ export default function App() {
     stats.quartzCount === 0 &&
     stats.ironCount === 0 &&
     stats.copperCount === 0 &&
+    stats.obsidianCount === 0 &&
     stats.compostCount === 0 &&
+    stats.fertilizerCount === 0 &&
+    stats.dryFertilizerCount === 0 &&
     stats.mudCount === 0 &&
     stats.moltenGoldCount === 0 &&
     stats.moltenQuartzCount === 0 &&
     stats.moltenIronCount === 0 &&
     stats.moltenCopperCount === 0 &&
+    stats.moltenObsidianCount === 0 &&
     stats.acidCount === 0 &&
     stats.gasCount === 0 &&
     stats.wallCount === 0 &&
@@ -2230,7 +2853,11 @@ export default function App() {
     stats.hopperCount === 0 &&
     stats.filterCount === 0 &&
     stats.holeCount === 0 &&
-    stats.portalCount === 0;
+    stats.portalCount === 0 &&
+    stats.signCount === 0 &&
+    stats.gateCount === 0 &&
+    stats.reducerCount === 0 &&
+    stats.plantCount === 0;
 
   const row1Build = (
     <div key="row-build" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 1: Construcción">
@@ -2351,6 +2978,23 @@ export default function App() {
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Reset</span>
+                  </button>
+                </div>
+
+                {/* Bitácora debajo de Pause */}
+                <div className="flex items-center gap-1.5 text-xs font-mono">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettings(false);
+                      setShowLogbook(true);
+                    }}
+                    aria-label="Abrir bitácora de transformaciones"
+                    title="Ver transformaciones de elementos"
+                    className="h-[30px] px-2 flex items-center gap-1.5 bg-[#141311] border border-[#302b25] text-[#f5efe4] hover:border-[#e5a94c] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#e5a94c]" aria-hidden="true" />
+                    <span>Bitácora</span>
                   </button>
                 </div>
 
@@ -2626,12 +3270,16 @@ export default function App() {
                 ['Cuarzo', stats.quartzCount, '#e8e0f4'],
                 ['Hierro', stats.ironCount, '#98a2b0'],
                 ['Cobre', stats.copperCount, '#d97f45'],
+                ['Obsidiana', stats.obsidianCount, '#6e2835'],
                 ['Compost', stats.compostCount, '#6fae60'],
+                ['Abono', stats.fertilizerCount, '#9a6e45'],
+                ['Abono seco', stats.dryFertilizerCount, '#c4aa86'],
                 ['Lodo', stats.mudCount, '#b0825a'],
                 ['Oro Liq', stats.moltenGoldCount, '#ffd640'],
                 ['Cuarzo Liq', stats.moltenQuartzCount, '#f4b8cc'],
                 ['Hierro Liq', stats.moltenIronCount, '#c86234'],
                 ['Cobre Liq', stats.moltenCopperCount, '#ffc280'],
+                ['Obsidiana Liq', stats.moltenObsidianCount, '#b82e32'],
                 ['Ácido', stats.acidCount, '#c4ee3a'],
                 ['Gas', stats.gasCount, '#9fd62a'],
                 ['Muros', stats.wallCount, '#c8c0b4'],
@@ -2642,6 +3290,10 @@ export default function App() {
                 ['Filtros', stats.filterCount, '#c0c6d0'],
                 ['Agujeros', stats.holeCount, '#f2f2f0'],
                 ['Portales', stats.portalCount, '#6ba4f8'],
+                ['Carteles', stats.signCount, '#a855f7'],
+                ['Compuertas', stats.gateCount, '#ef6a6a'],
+                ['Reductores', stats.reducerCount, '#72a8c6'],
+                ['Plantas', stats.plantCount, '#66c052'],
               ] as const
             )
               .filter(([, count]) => count > 0)
@@ -2835,7 +3487,10 @@ export default function App() {
               forgeShape={forgeShape}
               forgeMetal={forgeMetal}
               hopperMode={hopperMode}
+              reducerWidth={reducerWidth}
+              reducerOrientation={reducerOrientation}
               handSize={handSize}
+              handFilterElements={handFilterElements}
               eraserSize={eraserSize}
               objectWidth={objectWidth}
               objectHeight={objectHeight}
@@ -2850,11 +3505,20 @@ export default function App() {
               undoToken={undoToken}
               onZoomChange={setZoom}
               onHopperDirection={setHopperDirection}
+              onReducerOrientation={setReducerOrientation}
               eraseTargets={eraseTargets}
               onStats={setStats}
               onHoverInfo={setHoverInfo}
               onFirstInteract={handleFirstInteract}
               onUndoCountChange={setUndoCount}
+              onPickStaticBlock={handlePickStaticBlock}
+              onEditSign={(info) => {
+                closeAllToolMenus();
+                setShowSettings(false);
+                setShowLogbook(false);
+                setIoDialog(null);
+                setEditingSign(info);
+              }}
               ioRef={canvasIoRef}
             />
 
@@ -2893,13 +3557,45 @@ export default function App() {
             aria-live="polite"
             className="w-full max-w-[720px] bg-[#181614] border border-[#2f2a24] px-3 py-1.5 flex items-center justify-between gap-3 text-xs font-mono tabular-nums"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="w-2.5 h-2.5 shrink-0 border border-black/40"
-                style={{ backgroundColor: hoverInfo ? hoverInfo.color : '#2c2721' }}
-                aria-hidden="true"
-              />
-              <span className="text-[#8d8477]">Elemento:</span>
+            {tool === 'hand' ? (
+              <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                <span className="inline-flex items-center gap-1 text-[#e5a94c] shrink-0">
+                  <Hand className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>:</span>
+                </span>
+                {stats.heldBreakdown.length === 0 ? (
+                  <span className="text-[#7c7366]">—</span>
+                ) : (
+                  <div className="flex items-center flex-wrap gap-x-1 gap-y-0.5 min-w-0">
+                    {stats.heldBreakdown.map((item, idx) => (
+                      <span key={item.label} className="inline-flex items-center gap-1 shrink-0">
+                        <span
+                          className="w-2.5 h-2.5 shrink-0 border border-black/40"
+                          style={{ backgroundColor: item.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-[#f5efe4]">{item.label}</span>
+                        <span className="text-[#8d8477]">x</span>
+                        <strong className="text-[#f5efe4] font-medium">
+                          {item.count.toLocaleString('es-ES')}
+                          {idx < stats.heldBreakdown.length - 1 && (
+                            <span className="text-[#7c7366] font-normal mr-1">,</span>
+                          )}
+                        </strong>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 shrink-0 border border-black/40"
+                    style={{ backgroundColor: hoverInfo ? hoverInfo.color : '#2c2721' }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-[#8d8477]">Elemento:</span>
               <strong className="text-[#f5efe4] font-medium truncate">
                 {hoverInfo ? hoverInfo.label : '—'}
               </strong>
@@ -2927,13 +3623,17 @@ export default function App() {
                 Cuarzo: stats.quartzCount,
                 Hierro: stats.ironCount,
                 Cobre: stats.copperCount,
+                Obsidiana: stats.obsidianCount,
                 Compost: stats.compostCount,
+                Abono: stats.fertilizerCount,
+                'Abono seco': stats.dryFertilizerCount,
                 Lodo: stats.mudCount,
                 Tamiz: stats.hopperCount,
                 'Oro Liq': stats.moltenGoldCount,
                 'Cuarzo Liq': stats.moltenQuartzCount,
                 'Hierro Liq': stats.moltenIronCount,
                 'Cobre Liq': stats.moltenCopperCount,
+                'Obsidiana Liq': stats.moltenObsidianCount,
                 Ácido: stats.acidCount,
                 Gas: stats.gasCount,
                 Muro: stats.wallCount,
@@ -2941,17 +3641,122 @@ export default function App() {
                 Tolva: stats.hopperCount,
                 Filtro: stats.filterCount,
                 Portal: stats.portalCount,
+                'Compuerta (abierta)': stats.gateCount,
+                'Compuerta (cerrada)': stats.gateCount,
+                Planta: stats.plantCount,
+                'Planta (mix)': stats.plantCount,
               };
-              const count = countMap[hoverInfo.label];
+              const count =
+                hoverInfo.label === 'Cartel' || hoverInfo.label.startsWith('Cartel:')
+                  ? stats.signCount
+                  : hoverInfo.label.startsWith('Reductor')
+                    ? stats.reducerCount
+                    : countMap[hoverInfo.label];
               return count !== undefined ? (
                 <span className="hidden sm:inline text-[11px] text-[#a89e8f] shrink-0">
                   {count.toLocaleString('es-ES')} en escena
                 </span>
               ) : null;
             })()}
+              </>
+            )}
           </div>
         )}
       </main>
+      {showLogbook && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowLogbook(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Bitácora de transformaciones"
+            className="w-full max-w-[460px] max-h-[82vh] bg-[#181614] border border-[#3a342d] shadow-[0_22px_50px_rgba(0,0,0,0.75)] p-3 flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-[#e5a94c]" aria-hidden="true" />
+                <h2 className="text-sm font-semibold text-[#f5efe4]">Bitácora</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar bitácora"
+                onClick={() => setShowLogbook(false)}
+                className="w-7 h-7 flex items-center justify-center border border-[#302b25] bg-[#141311] text-[#9e9486] hover:border-[#e5a94c] hover:text-[#f5efe4] transition-colors"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-[#d6cdc0] cursor-pointer select-none w-fit">
+              <input
+                type="checkbox"
+                checked={logbookShowNames}
+                onChange={(e) => setLogbookShowNames(e.target.checked)}
+                className="accent-[#e5a94c] w-3.5 h-3.5 cursor-pointer"
+              />
+              <span>Mostrar nombres</span>
+            </label>
+
+            <div className="overflow-y-auto flex flex-col gap-1.5 pr-1">
+              {LOGBOOK_RECIPES.map((recipe) => (
+                <div
+                  key={recipe.id}
+                  className="bg-[#141311] border border-[#2a251f] px-2.5 py-2 flex flex-col gap-1"
+                >
+                  <div className="flex flex-wrap items-start gap-1.5">
+                    {recipe.sieveOnly && (
+                      <span className="inline-flex items-start gap-1 shrink-0">
+                        <LogbookToken
+                          item={{ tool: 'sieve', name: 'Tamiz' }}
+                          showNames={logbookShowNames}
+                        />
+                        <span className="h-7 flex items-center text-xs font-mono font-semibold text-[#e5a94c]">
+                          :
+                        </span>
+                      </span>
+                    )}
+
+                    {recipe.inputs.map((inp, idx) => (
+                      <span key={`${recipe.id}-in-${idx}`} className="inline-flex items-start gap-1.5">
+                        {idx > 0 && (
+                          <span className="h-7 flex items-center text-xs font-mono text-[#9e9486]">
+                            +
+                          </span>
+                        )}
+                        <LogbookToken item={inp} showNames={logbookShowNames} />
+                      </span>
+                    ))}
+
+                    <span className="h-7 flex items-center text-xs font-mono text-[#9e9486] px-0.5">
+                      =
+                    </span>
+
+                    {recipe.outputs.map((out, idx) => (
+                      <span key={`${recipe.id}-out-${idx}`} className="inline-flex items-start gap-1.5">
+                        {idx > 0 && (
+                          <span className="h-7 flex items-center text-xs font-mono text-[#9e9486]">
+                            +
+                          </span>
+                        )}
+                        <LogbookToken item={out} showNames={logbookShowNames} />
+                      </span>
+                    ))}
+                  </div>
+                  {recipe.note && (
+                    <span className="text-[10px] text-[#8d8477] leading-tight">
+                      {recipe.note}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       {ioDialog && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
@@ -3074,6 +3879,146 @@ export default function App() {
               </>
             )}
           </div>
+        </div>
+      )}
+      {editingSign && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingSign(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Editar texto del cartel"
+            onSubmit={(e) => {
+              e.preventDefault();
+              canvasIoRef.current?.setSignText(editingSign.tx, editingSign.ty, editingSign.text, editingSign.fontSize);
+              setEditingSign(null);
+            }}
+            className="w-full max-w-[360px] bg-[#181614] border border-[#6b21a8] shadow-[0_22px_50px_rgba(0,0,0,0.75)] p-3 flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 bg-[#100c14] border border-[#a855f7] shrink-0" aria-hidden="true" />
+                <h2 className="text-sm font-semibold text-[#f5efe4]">Texto del cartel</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar editor de cartel"
+                onClick={() => setEditingSign(null)}
+                className="w-7 h-7 flex items-center justify-center border border-[#302b25] bg-[#141311] text-[#9e9486] hover:border-[#a855f7] hover:text-[#f5efe4] transition-colors"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2.5">
+              <label htmlFor="sign-font-size" className="text-[11px] font-medium text-[#b5ac9d] shrink-0">
+                Tamaño de letra
+              </label>
+              <div className="flex items-center gap-1.5 flex-1 justify-end">
+                <button
+                  type="button"
+                  aria-label="Reducir tamaño de letra"
+                  onClick={() =>
+                    setEditingSign((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            fontSize: Math.max(MIN_SIGN_FONT_SIZE, Math.round((prev.fontSize - 0.5) * 10) / 10),
+                          }
+                        : null
+                    )
+                  }
+                  className="w-6 h-6 flex items-center justify-center bg-[#11100e] border border-[#2f2a24] text-xs text-[#c2c7cf] hover:border-[#a855f7] hover:text-white transition-colors"
+                >
+                  −
+                </button>
+                <input
+                  id="sign-font-size"
+                  type="range"
+                  min={MIN_SIGN_FONT_SIZE}
+                  max={MAX_SIGN_FONT_SIZE}
+                  step={0.5}
+                  value={editingSign.fontSize}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    setEditingSign((prev) => (prev && Number.isFinite(val) ? { ...prev, fontSize: val } : prev));
+                  }}
+                  className="w-28 accent-[#9333ea] cursor-pointer"
+                />
+                <button
+                  type="button"
+                  aria-label="Aumentar tamaño de letra"
+                  onClick={() =>
+                    setEditingSign((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            fontSize: Math.min(MAX_SIGN_FONT_SIZE, Math.round((prev.fontSize + 0.5) * 10) / 10),
+                          }
+                        : null
+                    )
+                  }
+                  className="w-6 h-6 flex items-center justify-center bg-[#11100e] border border-[#2f2a24] text-xs text-[#c2c7cf] hover:border-[#a855f7] hover:text-white transition-colors"
+                >
+                  +
+                </button>
+                <span className="w-10 text-right font-mono tabular-nums text-[11px] text-[#f5efe4]">
+                  {editingSign.fontSize}px
+                </span>
+              </div>
+            </div>
+
+            <textarea
+              autoFocus
+              value={editingSign.text}
+              onChange={(e) =>
+                setEditingSign((prev) => (prev ? { ...prev, text: e.target.value } : null))
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingSign(null);
+                } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  canvasIoRef.current?.setSignText(editingSign.tx, editingSign.ty, editingSign.text, editingSign.fontSize);
+                  setEditingSign(null);
+                }
+              }}
+              rows={3}
+              maxLength={240}
+              placeholder="Escribe el mensaje del cartel..."
+              aria-label="Mensaje del cartel"
+              className="w-full p-2 bg-[#11100e] border border-[#2f2a24] font-sans text-xs text-[#f5efe4] placeholder:text-[#665e53] resize-none focus:outline-none focus:border-[#a855f7]"
+            />
+
+            <p className="text-[10px] text-[#8d8477] leading-tight">
+              Respeta el tamaño elegido y solo se reorganiza si agregas o quitas bloques al cartel.
+            </p>
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  canvasIoRef.current?.setSignText(editingSign.tx, editingSign.ty, '', editingSign.fontSize);
+                  setEditingSign(null);
+                }}
+                className="h-[30px] px-2.5 bg-[#141311] border border-[#302b25] text-[11px] text-[#9e9486] hover:border-[#ef6b6b] hover:text-[#fca5a5] transition-colors"
+              >
+                Limpiar
+              </button>
+              <button
+                type="submit"
+                className="h-[30px] px-3 flex items-center gap-1.5 bg-[#9333ea] border border-[#a855f7] text-xs font-medium text-white hover:brightness-110 transition"
+              >
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Guardar</span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
