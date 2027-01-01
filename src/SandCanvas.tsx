@@ -37,6 +37,7 @@ import {
   type PaintableMat,
 } from './sandEngine';
 import {
+  BUFFER_SIZE,
   CHEST_SIZE,
   VORTEX_SIZE,
   VORTEX_ACTION_SIZE,
@@ -72,6 +73,7 @@ interface SandCanvasProps {
   forgeShape: ForgeShape;
   forgeMetal: ForgeMetal;
   eraseTargets: EraseTarget[];
+  creativeMode?: boolean;
   handSize: number;
   handFilterElements: FilterElement[];
   eraserSize: number;
@@ -106,6 +108,8 @@ interface SandCanvasProps {
   onSavedChestPlaced?: (id: string) => void;
   onOpenVortex?: (info: VortexPopupInfo) => void;
   onSavedVortexRemoved?: (vortex: VortexTile) => void;
+  onRecipesTriggered?: (recipeIds: string[]) => void;
+  onCraftToolsUnlocked?: (tools: ToolMode[]) => void;
   ioRef?: MutableRefObject<SandCanvasIO | null>;
 }
 
@@ -113,6 +117,7 @@ export interface SandCanvasIO {
   exportText: (
     stack: Array<{ chestKey: string; parentSnapshot: ChestWorldSnapshot }>,
     savedChests: ChestTile[],
+    extraState?: { creativeMode?: boolean; discoveredLogbook?: string[]; unlockedCraftTools?: ToolMode[] },
   ) => string;
   importData: (data: LevelData, nextWidth: number, nextHeight: number) => void;
   setSignText: (tx: number, ty: number, text: string, fontSize: number) => void;
@@ -125,7 +130,7 @@ export interface SandCanvasIO {
   exitToSnapshot: (snapshot: ChestWorldSnapshot, chestKey: string) => { updatedInfo: ChestPopupInfo | null };
   getCurrentWorldSnapshot: () => ChestWorldSnapshot;
   restoreWorldSnapshot: (snapshot: ChestWorldSnapshot) => void;
-  getVortexPopupInfo: (key: string) => VortexPopupInfo | null;
+  getVortexPopupInfo: (key?: string) => VortexPopupInfo | null;
   consumeVortexRecipe: (recipeId: string, vortexKey?: string) => {
     ok: boolean;
     ledger: Record<string, number>;
@@ -193,6 +198,16 @@ type QueuedBuildStep = BuildStepPayload & {
 type WaitingTile = FixedTilePayload & {
   actionId: number | null;
 };
+
+interface QueuedEraseOutline {
+  key: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  rgb: readonly [number, number, number];
+  startAt: number;
+}
 
 interface UndoTileRecord {
   key: string;
@@ -468,6 +483,10 @@ const BUILD_LEAD_MS_PC = 45;
 const BUILD_STAGGER_MS = 20;
 const BUILD_FADE_MS = 120;
 const MAX_BUILD_BACKLOG_MS = 950;
+const ERASE_OUTLINE_LEAD_MS = 120;
+const ERASE_OUTLINE_STAGGER_MS = 22;
+const ERASE_OUTLINE_FADE_MS = 120;
+const MAX_ERASE_BACKLOG_MS = 950;
 const MAX_UNDO_ACTIONS = 50;
 
 const MAT_PREVIEW_RGB: Record<PaintableMat, readonly [number, number, number]> = {
@@ -712,6 +731,7 @@ export function SandCanvas({
   forgeShape,
   forgeMetal,
   eraseTargets,
+  creativeMode = true,
   handSize,
   handFilterElements,
   eraserSize,
@@ -746,6 +766,8 @@ export function SandCanvas({
   onSavedChestPlaced,
   onOpenVortex,
   onSavedVortexRemoved,
+  onRecipesTriggered,
+  onCraftToolsUnlocked,
   ioRef,
 }: SandCanvasProps) {
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -787,9 +809,11 @@ export function SandCanvas({
   const touchMapRef = useRef(new Map<number, { clientX: number; clientY: number }>());
   const buildQueueRef = useRef<QueuedBuildStep[]>([]);
   const waitingTilesRef = useRef(new Map<string, WaitingTile>());
+  const eraseOutlineQueueRef = useRef<QueuedEraseOutline[]>([]);
   const undoStackRef = useRef<UndoAction[]>([]);
   const lastReportedUndoCountRef = useRef(0);
   const lastBuildScheduledRef = useRef(0);
+  const lastEraseScheduledRef = useRef(0);
   const pendingTouchRef = useRef<{
     pointerId: number;
     downTime: number;
@@ -802,14 +826,6 @@ export function SandCanvas({
   const laserDragRef = useRef<{ pointerId: number; key: string; startX: number; startY: number; moved: boolean; created: boolean } | null>(null);
   const signPressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; tx: number; ty: number; text: string; fontSize: number; isTouch: boolean } | null>(null);
   const signDragRef = useRef<{ pointerId: number; startLeft: number; startTop: number; curLeft: number; curTop: number } | null>(null);
-  const bufferDragRef = useRef<{
-    pointerId: number;
-    mode: 'paint' | 'erase';
-    startLeft: number;
-    startTop: number;
-    curLeft: number;
-    curTop: number;
-  } | null>(null);
   const gatePressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; key: string; tx: number; ty: number; isTouch: boolean } | null>(null);
   const reducerPressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; key: string; tx: number; ty: number; isTouch: boolean } | null>(null);
   const eraseStrokeSkipSignsRef = useRef(new WeakMap<UndoAction, Set<string>>());
@@ -844,6 +860,7 @@ export function SandCanvas({
     forgeShape,
     forgeMetal,
     eraseTargets,
+    creativeMode,
     handSize,
     handAllowedMats,
     eraserSize,
@@ -874,6 +891,8 @@ export function SandCanvas({
     onSavedChestPlaced,
     onOpenVortex,
     onSavedVortexRemoved,
+    onRecipesTriggered,
+    onCraftToolsUnlocked,
   });
   propsRef.current = {
     gridWidth,
@@ -888,6 +907,7 @@ export function SandCanvas({
     forgeShape,
     forgeMetal,
     eraseTargets,
+    creativeMode,
     handSize,
     handAllowedMats,
     eraserSize,
@@ -918,6 +938,8 @@ export function SandCanvas({
     onSavedChestPlaced,
     onOpenVortex,
     onSavedVortexRemoved,
+    onRecipesTriggered,
+    onCraftToolsUnlocked,
   };
 
   useEffect(() => {
@@ -1025,6 +1047,9 @@ export function SandCanvas({
       nextWaiting.set(`${w.left},${ny}`, shifted);
     }
     waitingTilesRef.current = nextWaiting;
+    eraseOutlineQueueRef.current = eraseOutlineQueueRef.current
+      .map((e) => ({ ...e, top: e.top + deltaH }))
+      .filter((e) => e.left + e.width > 0 && e.left < engine.width && e.top + e.height > 0 && e.top < engine.height);
 
     const shiftSnapshot = (s: FixedTileSnapshot): FixedTileSnapshot => {
       const ny = s.ty + deltaH;
@@ -1125,9 +1150,6 @@ export function SandCanvas({
       signPressRef.current = null;
       signDragRef.current = null;
     }
-    if (tool !== 'buffer') {
-      bufferDragRef.current = null;
-    }
     if (tool !== 'gate') {
       gatePressRef.current = null;
     }
@@ -1150,11 +1172,12 @@ export function SandCanvas({
     }
     buildQueueRef.current = [];
     waitingTilesRef.current.clear();
+    eraseOutlineQueueRef.current = [];
+    lastEraseScheduledRef.current = 0;
     undoStackRef.current = [];
     selectorRef.current = createEmptySelectorState();
     signPressRef.current = null;
     signDragRef.current = null;
-    bufferDragRef.current = null;
     gatePressRef.current = null;
     reducerPressRef.current = null;
     syncSelectorUi();
@@ -1196,6 +1219,9 @@ export function SandCanvas({
       waitingTilesRef.current.delete(key);
       buildQueueRef.current = buildQueueRef.current.filter(
         (s) => s.kind === 'element' || `${s.left},${s.top}` !== key
+      );
+      eraseOutlineQueueRef.current = eraseOutlineQueueRef.current.filter(
+        (e) => !(rec.tx < e.left + e.width && rec.tx + TILE_SIZE > e.left && rec.ty < e.top + e.height && rec.ty + TILE_SIZE > e.top)
       );
 
       if (rec.before.kind === 'empty') {
@@ -1242,6 +1268,14 @@ export function SandCanvas({
     const engine = engineRef.current;
     if (!engine) return;
     engine.step();
+    const triggered = engine.consumeTriggeredRecipes();
+    if (triggered.length > 0) {
+      propsRef.current.onRecipesTriggered?.(triggered);
+    }
+    const unlockedTools = engine.consumeUnlockedCraftTools();
+    if (unlockedTools.length > 0) {
+      propsRef.current.onCraftToolsUnlocked?.(unlockedTools);
+    }
     propsRef.current.onStats(engine.getStats());
   }, [stepToken]);
 
@@ -1249,10 +1283,12 @@ export function SandCanvas({
     if (engineRef.current) {
       engineRef.current.eraseTargets = {
         walls: eraseTargets.includes('walls'),
-        elements: eraseTargets.includes('elements'),
+        elements: creativeMode && eraseTargets.includes('elements'),
+        terrain: creativeMode && eraseTargets.includes('walls'),
+        rigids: creativeMode && (eraseTargets.includes('walls') || eraseTargets.includes('elements')),
       };
     }
-  }, [eraseTargets]);
+  }, [eraseTargets, creativeMode]);
 
   useEffect(() => {
     engineRef.current?.setBackground(...background, flatBackground);
@@ -1266,6 +1302,14 @@ export function SandCanvas({
     if (!displayCtx) return;
 
     const engine = new SandEngine(propsRef.current.gridWidth, propsRef.current.gridHeight);
+    engine.eraseTargets = {
+      walls: propsRef.current.eraseTargets.includes('walls'),
+      elements: propsRef.current.creativeMode && propsRef.current.eraseTargets.includes('elements'),
+      terrain: propsRef.current.creativeMode && propsRef.current.eraseTargets.includes('walls'),
+      rigids:
+        propsRef.current.creativeMode &&
+        (propsRef.current.eraseTargets.includes('walls') || propsRef.current.eraseTargets.includes('elements')),
+    };
     engine.setGravityAngle(propsRef.current.gravityAngle);
     engine.onSavedChestRemoved = (chest) => propsRef.current.onSavedChestRemoved?.(chest);
     engine.onSavedVortexRemoved = (vortex) => propsRef.current.onSavedVortexRemoved?.(vortex);
@@ -1300,7 +1344,15 @@ export function SandCanvas({
 
     if (ioRef) {
       ioRef.current = {
-        exportText: (stack, savedChests) => encodeLevel(engine.exportGameData(stack, savedChests)),
+        exportText: (stack, savedChests, extraState) => {
+          const levelData = engine.exportGameData(stack, savedChests);
+          if (extraState) {
+            if (extraState.creativeMode !== undefined) levelData.creativeMode = extraState.creativeMode;
+            if (extraState.discoveredLogbook !== undefined) levelData.discoveredLogbook = extraState.discoveredLogbook;
+            if (extraState.unlockedCraftTools !== undefined) levelData.unlockedCraftTools = extraState.unlockedCraftTools;
+          }
+          return encodeLevel(levelData);
+        },
         decodeSavedChests: (data: LevelData) => engine.decodeSavedChests(data),
         importData: (data: LevelData, nextWidth: number, nextHeight: number) => {
           if (pendingTouchRef.current) {
@@ -1309,10 +1361,11 @@ export function SandCanvas({
           }
           buildQueueRef.current = [];
           waitingTilesRef.current.clear();
+          eraseOutlineQueueRef.current = [];
+          lastEraseScheduledRef.current = 0;
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
-          bufferDragRef.current = null;
           syncUndoCount();
           pointerRef.current.active = false;
           pointerRef.current.pointerId = null;
@@ -1355,9 +1408,13 @@ export function SandCanvas({
         setChestLock: (key: string, locked: boolean, unlockMat: FilterElement | null, unlockCount: number) => {
           engine.setChestLock(key, locked, unlockMat, unlockCount);
         },
-        getVortexPopupInfo: (key: string) => engine.getVortexPopupInfo(key),
+        getVortexPopupInfo: (key?: string) => engine.getVortexPopupInfo(key),
         consumeVortexRecipe: (recipeId: string, vortexKey?: string) => {
           const res = engine.consumeVortexRecipe(recipeId, vortexKey);
+          const unlockedTools = engine.consumeUnlockedCraftTools();
+          if (unlockedTools.length > 0) {
+            propsRef.current.onCraftToolsUnlocked?.(unlockedTools);
+          }
           propsRef.current.onStats(engine.getStats());
           return {
             ok: res.ok,
@@ -1379,10 +1436,11 @@ export function SandCanvas({
 
           buildQueueRef.current = [];
           waitingTilesRef.current.clear();
+          eraseOutlineQueueRef.current = [];
+          lastEraseScheduledRef.current = 0;
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
-          bufferDragRef.current = null;
           syncUndoCount();
 
           engine.restoreWorldSnapshot(targetWorld);
@@ -1410,10 +1468,11 @@ export function SandCanvas({
 
           buildQueueRef.current = [];
           waitingTilesRef.current.clear();
+          eraseOutlineQueueRef.current = [];
+          lastEraseScheduledRef.current = 0;
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
-          bufferDragRef.current = null;
           syncUndoCount();
 
           engine.restoreWorldSnapshot(parentSnapshot);
@@ -1440,10 +1499,11 @@ export function SandCanvas({
         restoreWorldSnapshot: (snapshot: ChestWorldSnapshot) => {
           buildQueueRef.current = [];
           waitingTilesRef.current.clear();
+          eraseOutlineQueueRef.current = [];
+          lastEraseScheduledRef.current = 0;
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
-          bufferDragRef.current = null;
           syncUndoCount();
           engine.restoreWorldSnapshot(snapshot);
           if (offscreen.width !== engine.width || offscreen.height !== engine.height) {
@@ -1605,7 +1665,6 @@ export function SandCanvas({
       p.vx = 0;
       p.vy = 0;
       signDragRef.current = null;
-      bufferDragRef.current = null;
     };
 
     const clearPendingTouch = () => {
@@ -1648,9 +1707,7 @@ export function SandCanvas({
             waitingPrev.out = step.dir;
           }
         }
-        const hadHopper = engine.hasHopperAt(step.left, step.top);
-        const placedHopper = engine.placeHopperTile(step.left, step.top, step.dir, step.mode);
-        if (!hadHopper && placedHopper > 0 && step.mode !== 'sieve') engine.consumeVortexInventory('hopper');
+        engine.placeHopperTile(step.left, step.top, step.dir, step.mode);
         if (step.out && step.out !== step.dir) {
           engine.setHopperOut(step.left, step.top, step.out);
         }
@@ -1659,9 +1716,7 @@ export function SandCanvas({
       } else if (step.kind === 'laser') {
         engine.placeLaserTile(step.left, step.top);
       } else if (step.kind === 'bomb') {
-        const hadBomb = engine.hasBombAt(step.left, step.top);
         engine.placeBombTile(step.left, step.top);
-        if (!hadBomb && engine.hasBombAt(step.left, step.top)) engine.consumeVortexInventory('bomb');
       } else if (step.kind === 'portal') {
         engine.placePortalTile(step.left, step.top);
       } else if (step.kind === 'sign') {
@@ -1674,6 +1729,34 @@ export function SandCanvas({
         engine.placePlantTile(step.left, step.top, step.creative);
       } else if (step.kind === 'snapshot') {
         engine.restoreFixedTileSnapshot(step.snapshot);
+      }
+    };
+
+    const snapshotToolForInventory = (snap: FixedTileSnapshot): ToolMode | null => {
+      switch (snap.kind) {
+        case 'wall':
+          return 'wall';
+        case 'laser':
+          return 'laser';
+        case 'bomb':
+          return 'bomb';
+        case 'gate':
+          return 'gate';
+        case 'reducer':
+          return 'reducer';
+        case 'conveyor':
+        case 'filter':
+          return 'conveyor';
+        case 'hopper':
+          return snap.mode === 'sieve' ? 'sieve' : 'hopper';
+        case 'hole':
+          return 'emitter';
+        case 'portal':
+          return 'portal';
+        case 'sign':
+          return 'sign';
+        default:
+          return null;
       }
     };
 
@@ -1717,10 +1800,21 @@ export function SandCanvas({
       const forge = isForgeSnap || isSignStep ? null : engine.detachForgeAt(step.left, step.top);
       applyFixedPayloadImmediate(step);
       if (forge) engine.spillForge(forge);
+      eraseOutlineQueueRef.current = eraseOutlineQueueRef.current.filter(
+        (e) => !(step.left < e.left + e.width && step.left + TILE_SIZE > e.left && step.top < e.top + e.height && step.top + TILE_SIZE > e.top)
+      );
+
+      const after = engine.getFixedTileSnapshot(step.left, step.top);
+      if (step.kind !== 'snapshot') {
+        const beforeTool = snapshotToolForInventory(before);
+        const afterTool = snapshotToolForInventory(after);
+        if (afterTool !== null && afterTool !== beforeTool) {
+          engine.consumeVortexInventory(afterTool);
+        }
+      }
 
       const action = ensureUndoAction(step.actionId);
       if (action) {
-        const after = engine.getFixedTileSnapshot(step.left, step.top);
         if (!snapshotsEqual(before, after) && !action.tiles.has(key)) {
           action.tiles.set(key, { key, tx: step.left, ty: step.top, before });
         }
@@ -1773,6 +1867,17 @@ export function SandCanvas({
 
       const wallsEnabled = propsRef.current.eraseTargets.includes('walls');
       const preSnapshots = new Map<string, { tx: number; ty: number; before: FixedTileSnapshot }>();
+      interface EraseCandidate {
+        key: string;
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+        rgb: readonly [number, number, number];
+        verifyGone: () => boolean;
+      }
+      const eraseCandidates: EraseCandidate[] = [];
+      const seenCandidateKeys = new Set<string>();
 
       if (wallsEnabled) {
         // Cancel any waiting outlines or queued walls overlapping the eraser box
@@ -1787,16 +1892,96 @@ export function SandCanvas({
             !(st.left + TILE_SIZE > minX && st.left <= maxX && st.top + TILE_SIZE > minY && st.top <= maxY)
         );
 
+        for (const b of engine.getBufferBlocks()) {
+          if (b.tx <= maxX && b.tx + BUFFER_SIZE > minX && b.ty <= maxY && b.ty + BUFFER_SIZE > minY) {
+            const bKey = `buffer:${b.tx},${b.ty}`;
+            if (!seenCandidateKeys.has(bKey)) {
+              seenCandidateKeys.add(bKey);
+              eraseCandidates.push({
+                key: bKey,
+                left: b.tx,
+                top: b.ty,
+                width: BUFFER_SIZE,
+                height: BUFFER_SIZE,
+                rgb: [52, 211, 153],
+                verifyGone: () => !engine.bufferAt(b.tx, b.ty),
+              });
+            }
+          }
+        }
+
         const phaseY = ((engine.height % TILE_SIZE) + TILE_SIZE) % TILE_SIZE;
         const firstOrigin = SandEngine.getTileOrigin(minX, minY, engine.height);
         const lastOrigin = SandEngine.getTileOrigin(maxX, maxY, engine.height);
         for (let ty = firstOrigin.top; ty <= lastOrigin.top; ty += TILE_SIZE) {
           for (let tx = firstOrigin.left; tx <= lastOrigin.left; tx += TILE_SIZE) {
             const key = `${tx},${ty}`;
-            if (eraseAction && !eraseAction.tiles.has(key)) {
-              const before = engine.getFixedTileSnapshot(tx, ty);
-              if (before.kind !== 'empty') {
-                preSnapshots.set(key, { tx, ty, before });
+            const before = engine.getFixedTileSnapshot(tx, ty);
+            if (eraseAction && !eraseAction.tiles.has(key) && before.kind !== 'empty') {
+              preSnapshots.set(key, { tx, ty, before });
+            }
+
+            const chest = engine.chestAt(tx, ty);
+            if (chest) {
+              const cKey = `chest:${chest.tx},${chest.ty}`;
+              if (!seenCandidateKeys.has(cKey)) {
+                seenCandidateKeys.add(cKey);
+                eraseCandidates.push({
+                  key: cKey,
+                  left: chest.tx,
+                  top: chest.ty - TILE_SIZE,
+                  width: CHEST_SIZE,
+                  height: CHEST_SIZE,
+                  rgb: [212, 162, 74],
+                  verifyGone: () => !engine.chestAt(chest.tx, chest.ty),
+                });
+              }
+              continue;
+            }
+            const vortex = engine.vortexAt(tx, ty);
+            if (vortex) {
+              const vKey = `vortex:${vortex.tx},${vortex.ty}`;
+              if (!seenCandidateKeys.has(vKey)) {
+                seenCandidateKeys.add(vKey);
+                eraseCandidates.push({
+                  key: vKey,
+                  left: vortex.tx,
+                  top: vortex.ty,
+                  width: VORTEX_SIZE,
+                  height: VORTEX_SIZE,
+                  rgb: [167, 139, 250],
+                  verifyGone: () => !engine.vortexAt(vortex.tx, vortex.ty),
+                });
+              }
+              continue;
+            }
+            if (before.kind === 'forge') {
+              const fKey = `forge:${before.tx},${before.ty}`;
+              if (!seenCandidateKeys.has(fKey)) {
+                seenCandidateKeys.add(fKey);
+                eraseCandidates.push({
+                  key: fKey,
+                  left: before.tx,
+                  top: before.ty - TILE_SIZE,
+                  width: TILE_SIZE * 2,
+                  height: TILE_SIZE * 2,
+                  rgb: snapshotPreviewRgb(before),
+                  verifyGone: () => engine.getFixedTileSnapshot(before.tx, before.ty).kind !== 'forge',
+                });
+              }
+            } else if (before.kind !== 'empty') {
+              const tKey = `tile:${tx},${ty}`;
+              if (!seenCandidateKeys.has(tKey)) {
+                seenCandidateKeys.add(tKey);
+                eraseCandidates.push({
+                  key: tKey,
+                  left: tx,
+                  top: ty,
+                  width: TILE_SIZE,
+                  height: TILE_SIZE,
+                  rgb: snapshotPreviewRgb(before),
+                  verifyGone: () => engine.getFixedTileSnapshot(tx, ty).kind !== before.kind,
+                });
               }
             }
           }
@@ -1813,6 +1998,44 @@ export function SandCanvas({
         }
       }
       engine.eraseSquare(left, top, s, skipSignKeys);
+      const unlockedTools = engine.consumeUnlockedCraftTools();
+      if (unlockedTools.length > 0) {
+        propsRef.current.onCraftToolsUnlocked?.(unlockedTools);
+      }
+
+      if (wallsEnabled && eraseCandidates.length > 0) {
+        const queuedKeys = new Set(eraseOutlineQueueRef.current.map((e) => e.key));
+        const newlyErased = eraseCandidates.filter((c) => !queuedKeys.has(c.key) && c.verifyGone());
+        if (newlyErased.length > 0) {
+          const cx = left + s * 0.5;
+          const cy = top + s * 0.5;
+          newlyErased.sort((a, b) => {
+            const da = Math.hypot(a.left + a.width * 0.5 - cx, a.top + a.height * 0.5 - cy);
+            const db = Math.hypot(b.left + b.width * 0.5 - cx, b.top + b.height * 0.5 - cy);
+            return da - db;
+          });
+          const nowMs = performance.now();
+          let nextStart = Math.max(
+            nowMs + ERASE_OUTLINE_LEAD_MS,
+            lastEraseScheduledRef.current + ERASE_OUTLINE_STAGGER_MS
+          );
+          const maxStart = nowMs + MAX_ERASE_BACKLOG_MS;
+          for (const c of newlyErased) {
+            const clampedStart = Math.min(maxStart, nextStart);
+            eraseOutlineQueueRef.current.push({
+              key: c.key,
+              left: c.left,
+              top: c.top,
+              width: c.width,
+              height: c.height,
+              rgb: c.rgb,
+              startAt: clampedStart,
+            });
+            lastEraseScheduledRef.current = clampedStart;
+            nextStart = clampedStart + ERASE_OUTLINE_STAGGER_MS;
+          }
+        }
+      }
 
       if (wallsEnabled && eraseAction && preSnapshots.size > 0) {
         for (const [key, item] of preSnapshots) {
@@ -2991,8 +3214,12 @@ export function SandCanvas({
         if (currentTool === 'vortex') {
           const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
           const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+          const prevCount = engine.getVortices().length;
           const created = engine.placeVortex(clampedX, clampedY);
           if (created) {
+            if (engine.getVortices().length > prevCount) {
+              engine.consumeVortexInventory('vortex');
+            }
             if (!interactedRef.current) {
               interactedRef.current = true;
               propsRef.current.onFirstInteract();
@@ -3145,36 +3372,14 @@ export function SandCanvas({
         const { gx, gy } = toGridCoords(clientX, clientY);
         const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
         const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
-        const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
-        const p = pointerRef.current;
-        p.gridX = clampedX;
-        p.gridY = clampedY;
-        p.inside = true;
-        p.active = true;
-        p.pointerId = pointerId;
-        p.isTouch = touchMapRef.current.size > 0;
-        p.activeSince = performance.now();
-        p.prevGridX = clampedX;
-        p.prevGridY = clampedY;
-        p.lastMoveTime = p.activeSince;
-        p.vx = 0;
-        p.vy = 0;
-        p.tileAnchor = null;
-        p.buildSession = null;
-        p.eraseAction = null;
-        bufferDragRef.current = {
-          pointerId,
-          mode: engine.bufferAt(clampedX, clampedY) ? 'erase' : 'paint',
-          startLeft: origin.left,
-          startTop: origin.top,
-          curLeft: origin.left,
-          curTop: origin.top,
-        };
-        syncCursor();
-        try {
-          displayCanvas.setPointerCapture(pointerId);
-        } catch {
-          // Ignore
+        const created = engine.placeBufferBlock(clampedX, clampedY);
+        if (created) {
+          engine.consumeVortexInventory('buffer');
+          if (!interactedRef.current) {
+            interactedRef.current = true;
+            propsRef.current.onFirstInteract();
+          }
+          propsRef.current.onStats(engine.getStats());
         }
         return;
       }
@@ -3532,22 +3737,6 @@ export function SandCanvas({
         return;
       }
 
-      const bdBuf = bufferDragRef.current;
-      if (bdBuf && pointerId === bdBuf.pointerId) {
-        const { gx, gy } = toGridCoords(clientX, clientY);
-        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
-        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
-        const p = pointerRef.current;
-        p.gridX = clampedX;
-        p.gridY = clampedY;
-        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
-        const curOrigin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
-        bdBuf.curLeft = curOrigin.left;
-        bdBuf.curTop = curOrigin.top;
-        syncCursor();
-        return;
-      }
-
       if (panDragRef.current && pointerId === panDragRef.current.pointerId) {
         const pd = panDragRef.current;
         applyZoomAt(viewRef.current.zoom, clientX, clientY, pd.anchorGx, pd.anchorGy);
@@ -3682,7 +3871,6 @@ export function SandCanvas({
       laserDragRef.current = null;
       signPressRef.current = null;
       signDragRef.current = null;
-      bufferDragRef.current = null;
       gatePressRef.current = null;
       reducerPressRef.current = null;
       if (panDragRef.current) {
@@ -4034,6 +4222,7 @@ export function SandCanvas({
               const key = `${left},${top}`;
               const before = engine.getFixedTileSnapshot(left, top);
               if (engine.placeSignTile(left, top)) {
+                engine.consumeVortexInventory('sign');
                 const after = engine.getFixedTileSnapshot(left, top);
                 if (!snapshotsEqual(before, after) && !action.tiles.has(key)) {
                   action.tiles.set(key, { key, tx: left, ty: top, before });
@@ -4049,64 +4238,6 @@ export function SandCanvas({
             }
             propsRef.current.onStats(engine.getStats());
           }
-        }
-
-        if (e && e.pointerType === 'touch') {
-          p.inside = false;
-        } else if (e) {
-          const rect = displayCanvas.getBoundingClientRect();
-          const inRect =
-            e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-          const { gx, gy } = toGridCoords(e.clientX, e.clientY);
-          p.inside = inRect && gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
-        }
-        syncCursor();
-        return;
-      }
-
-      const bdBuf = bufferDragRef.current;
-      if (bdBuf && (!e || e.pointerId === bdBuf.pointerId)) {
-        bufferDragRef.current = null;
-        if (e) {
-          try {
-            displayCanvas.releasePointerCapture(e.pointerId);
-          } catch {
-            // Ignore
-          }
-        }
-        const p = pointerRef.current;
-        p.active = false;
-        p.pointerId = null;
-        p.isTouch = false;
-        p.tileAnchor = null;
-        p.buildSession = null;
-        p.eraseAction = null;
-        p.vx = 0;
-        p.vy = 0;
-
-        if (!e || e.type === 'pointerup') {
-          const minLeft = Math.min(bdBuf.startLeft, bdBuf.curLeft);
-          const maxLeft = Math.max(bdBuf.startLeft, bdBuf.curLeft);
-          const minTop = Math.min(bdBuf.startTop, bdBuf.curTop);
-          const maxTop = Math.max(bdBuf.startTop, bdBuf.curTop);
-          let changed = false;
-          for (let top = minTop; top <= maxTop; top += TILE_SIZE) {
-            for (let left = minLeft; left <= maxLeft; left += TILE_SIZE) {
-              if (left + TILE_SIZE <= 0 || left >= engine.width || top + TILE_SIZE <= 0 || top >= engine.height) {
-                continue;
-              }
-              if (bdBuf.mode === 'erase') {
-                if (engine.eraseBufferTile(left, top)) changed = true;
-              } else {
-                if (engine.placeBufferTile(left, top)) changed = true;
-              }
-            }
-          }
-          if (changed && !interactedRef.current) {
-            interactedRef.current = true;
-            propsRef.current.onFirstInteract();
-          }
-          propsRef.current.onStats(engine.getStats());
         }
 
         if (e && e.pointerType === 'touch') {
@@ -4286,6 +4417,13 @@ export function SandCanvas({
         }
       }
 
+      const eraseQueue = eraseOutlineQueueRef.current;
+      if (eraseQueue.length > 0) {
+        while (eraseQueue.length > 0 && now >= eraseQueue[0].startAt + ERASE_OUTLINE_FADE_MS) {
+          eraseQueue.shift();
+        }
+      }
+
       // Revisar cuadrantes en espera: en cuanto quedan libres de partículas, crear el muro o forja
       if (waitingTilesRef.current.size > 0) {
         for (const [key, w] of waitingTilesRef.current) {
@@ -4365,6 +4503,16 @@ export function SandCanvas({
           engine.step();
           accumulator -= FIXED_STEP;
           subSteps += 1;
+        }
+        if (subSteps > 0) {
+          const triggered = engine.consumeTriggeredRecipes();
+          if (triggered.length > 0) {
+            propsRef.current.onRecipesTriggered?.(triggered);
+          }
+          const unlockedTools = engine.consumeUnlockedCraftTools();
+          if (unlockedTools.length > 0) {
+            propsRef.current.onCraftToolsUnlocked?.(unlockedTools);
+          }
         }
       } else {
         accumulator = 0;
@@ -5061,6 +5209,85 @@ export function SandCanvas({
         displayCtx.restore();
       }
 
+      // Contornos residuales tras borrar con la goma: desaparecen progresivamente en orden FIFO
+      if (eraseOutlineQueueRef.current.length > 0) {
+        const scaleX = cw / viewW;
+        const scaleY = ch / viewH;
+        const strokeScale = Math.min(scaleX, scaleY);
+        const items = eraseOutlineQueueRef.current.map((e) => ({
+          item: e,
+          progress: now > e.startAt ? Math.min(1, (now - e.startAt) / ERASE_OUTLINE_FADE_MS) : 0,
+        }));
+        const activeTileSet = new Set<string>();
+        for (const { item, progress } of items) {
+          if (progress === 0 && item.width === TILE_SIZE && item.height === TILE_SIZE) {
+            activeTileSet.add(`${item.left},${item.top}`);
+          }
+        }
+
+        displayCtx.save();
+        const lineW = Math.max(1.2, strokeScale * 0.34);
+        const backW = Math.max(2.2, strokeScale * 0.56);
+        for (const { item, progress } of items) {
+          const [r, g, b] = item.rgb;
+          const rx = (item.left - v.panX) * scaleX;
+          const ry = (item.top - v.panY) * scaleY;
+          const rw = item.width * scaleX;
+          const rh = item.height * scaleY;
+          const fade = progress === 0 ? 1 : 1 - progress;
+          const flash = progress > 0 ? Math.sin(Math.min(1, progress * 1.4) * Math.PI) * 0.65 : 0;
+          const cr = Math.round(r + (255 - r) * flash);
+          const cg = Math.round(g + (255 - g) * flash);
+          const cb = Math.round(b + (255 - b) * flash);
+
+          const isSingleTile = item.width === TILE_SIZE && item.height === TILE_SIZE;
+          if (!isSingleTile) {
+            displayCtx.strokeStyle = `rgba(14, 13, 11, ${(0.72 * fade).toFixed(3)})`;
+            displayCtx.lineWidth = backW;
+            displayCtx.strokeRect(rx, ry, rw, rh);
+            displayCtx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${(0.95 * fade).toFixed(3)})`;
+            displayCtx.lineWidth = lineW;
+            displayCtx.strokeRect(rx, ry, rw, rh);
+            continue;
+          }
+
+          const hasUp = activeTileSet.has(`${item.left},${item.top - TILE_SIZE}`);
+          const hasDown = activeTileSet.has(`${item.left},${item.top + TILE_SIZE}`);
+          const hasLeft = activeTileSet.has(`${item.left - TILE_SIZE},${item.top}`);
+          const hasRight = activeTileSet.has(`${item.left + TILE_SIZE},${item.top}`);
+          if (hasUp && hasDown && hasLeft && hasRight) continue;
+
+          const drawPerimeter = () => {
+            displayCtx.beginPath();
+            if (!hasUp) {
+              displayCtx.moveTo(rx, ry);
+              displayCtx.lineTo(rx + rw, ry);
+            }
+            if (!hasDown) {
+              displayCtx.moveTo(rx, ry + rh);
+              displayCtx.lineTo(rx + rw, ry + rh);
+            }
+            if (!hasLeft) {
+              displayCtx.moveTo(rx, ry);
+              displayCtx.lineTo(rx, ry + rh);
+            }
+            if (!hasRight) {
+              displayCtx.moveTo(rx + rw, ry);
+              displayCtx.lineTo(rx + rw, ry + rh);
+            }
+            displayCtx.stroke();
+          };
+
+          displayCtx.strokeStyle = `rgba(14, 13, 11, ${(0.72 * fade).toFixed(3)})`;
+          displayCtx.lineWidth = backW;
+          drawPerimeter();
+          displayCtx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${(0.95 * fade).toFixed(3)})`;
+          displayCtx.lineWidth = lineW;
+          drawPerimeter();
+        }
+        displayCtx.restore();
+      }
+
       // Selector: área punteada activa, rectángulo mientras se arrastra y vista previa de copiar/mover
       {
         const sel = selectorRef.current;
@@ -5191,7 +5418,7 @@ export function SandCanvas({
         let top = 0;
         let drawSize = TILE_SIZE;
 
-        if (activeTool === 'wall' || activeTool === 'terrain' || activeTool === 'drill' || activeTool === 'laser' || activeTool === 'bomb' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'sieve' || activeTool === 'emitter' || activeTool === 'portal' || activeTool === 'sign' || activeTool === 'gate' || activeTool === 'reducer' || activeTool === 'plant' || activeTool === 'buffer') {
+        if (activeTool === 'wall' || activeTool === 'terrain' || activeTool === 'drill' || activeTool === 'laser' || activeTool === 'bomb' || activeTool === 'conveyor' || activeTool === 'hopper' || activeTool === 'sieve' || activeTool === 'emitter' || activeTool === 'portal' || activeTool === 'sign' || activeTool === 'gate' || activeTool === 'reducer' || activeTool === 'plant') {
           let reticleX = p.gridX;
           let reticleY = p.gridY;
           const activeAnchor = p.buildSession?.tileAnchor ?? pendingTouchRef.current?.session?.tileAnchor ?? null;
@@ -5204,6 +5431,11 @@ export function SandCanvas({
           left = origin.left;
           top = origin.top;
           drawSize = TILE_SIZE;
+        } else if (activeTool === 'buffer') {
+          const origin = engine.bufferOrigin(p.gridX, p.gridY);
+          left = origin.left;
+          top = origin.top;
+          drawSize = BUFFER_SIZE;
         } else if (activeTool === 'forge') {
           const origin = engine.forgeOrigin(p.gridX, p.gridY);
           left = origin.left;
@@ -5403,56 +5635,15 @@ export function SandCanvas({
           displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.38);
           displayCtx.stroke();
         } else if (activeTool === 'buffer') {
-          const bdBuf = bufferDragRef.current;
-          if (bdBuf) {
-            const minLeft = Math.min(bdBuf.startLeft, bdBuf.curLeft);
-            const maxLeft = Math.max(bdBuf.startLeft, bdBuf.curLeft);
-            const minTop = Math.min(bdBuf.startTop, bdBuf.curTop);
-            const maxTop = Math.max(bdBuf.startTop, bdBuf.curTop);
-            const sx = (minLeft - v.panX) * scaleX;
-            const sy = (minTop - v.panY) * scaleY;
-            const sw = (maxLeft - minLeft + TILE_SIZE) * scaleX;
-            const sh = (maxTop - minTop + TILE_SIZE) * scaleY;
-            const isErase = bdBuf.mode === 'erase';
-            displayCtx.fillStyle = isErase ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.26)';
-            displayCtx.fillRect(sx, sy, sw, sh);
-            displayCtx.save();
-            displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
-            displayCtx.strokeStyle = isErase ? '#fca5a5' : '#6ee7b7';
-            displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.36);
-            displayCtx.strokeRect(sx, sy, sw, sh);
-            displayCtx.restore();
-
-            const cols = Math.round((maxLeft - minLeft) / TILE_SIZE) + 1;
-            const rows = Math.round((maxTop - minTop) / TILE_SIZE) + 1;
-            if (cols > 1 || rows > 1) {
-              const label = `${cols}×${rows}`;
-              const fontPx = Math.max(10, Math.min(13, strokeScale * 2.8));
-              displayCtx.font = `600 ${fontPx}px "DM Sans", ui-sans-serif, system-ui, sans-serif`;
-              const pad = 4;
-              const tw = displayCtx.measureText(label).width + pad * 2;
-              const th = fontPx + 6;
-              const lx = sx + sw - tw - 4;
-              const ly = sy + sh - th - 4;
-              if (sw > tw + 8 && sh > th + 8) {
-                displayCtx.fillStyle = isErase ? 'rgba(32, 12, 14, 0.88)' : 'rgba(8, 28, 22, 0.88)';
-                displayCtx.fillRect(lx, ly, tw, th);
-                displayCtx.fillStyle = isErase ? '#fecaca' : '#a7f3d0';
-                displayCtx.textAlign = 'center';
-                displayCtx.textBaseline = 'middle';
-                displayCtx.fillText(label, lx + tw * 0.5, ly + th * 0.5);
-              }
-            }
-          } else {
-            displayCtx.fillStyle = 'rgba(16, 185, 129, 0.22)';
-            displayCtx.fillRect(rx, ry, rw, rh);
-            displayCtx.save();
-            displayCtx.setLineDash([4, 3]);
-            displayCtx.strokeStyle = p.active ? '#d1fae5' : 'rgba(52, 211, 153, 0.95)';
-            displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
-            displayCtx.strokeRect(rx, ry, rw, rh);
-            displayCtx.restore();
-          }
+          const overlap = engine.hasBufferBlockOverlap(left, top);
+          displayCtx.fillStyle = overlap ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+          displayCtx.fillRect(rx, ry, rw, rh);
+          displayCtx.save();
+          displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+          displayCtx.strokeStyle = overlap ? '#fca5a5' : (p.active ? '#d1fae5' : 'rgba(52, 211, 153, 0.95)');
+          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
+          displayCtx.strokeRect(rx, ry, rw, rh);
+          displayCtx.restore();
         } else if (activeTool === 'wall' || activeTool === 'laser') {
           displayCtx.fillStyle = 'rgba(168, 161, 152, 0.2)';
           displayCtx.fillRect(rx, ry, rw, rh);

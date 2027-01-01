@@ -9,6 +9,7 @@ import {
   type ReducerOrientation,
   type ReducerWidth,
   type RigidObject,
+  type ToolMode,
 } from './types';
 import {
   ACID,
@@ -252,6 +253,10 @@ export interface LevelExtras {
   heldGrains?: HeldGrain[];
   heldObjects?: Array<{ ox: number; oy: number; obj: RigidObject }>;
   tileStates?: TileState[];
+  bufferBlocks?: Array<[number, number]>;
+  creativeMode?: boolean;
+  discoveredLogbook?: string[];
+  unlockedCraftTools?: ToolMode[];
 }
 
 export interface LevelData extends LevelExtras {
@@ -424,6 +429,10 @@ export function encodeLevel(data: LevelData): string {
     heldGrains: data.heldGrains,
     heldObjects: data.heldObjects,
     tileStates: data.tileStates,
+    bufferBlocks: data.bufferBlocks,
+    creativeMode: data.creativeMode,
+    discoveredLogbook: data.discoveredLogbook,
+    unlockedCraftTools: data.unlockedCraftTools,
     savedChests: data.savedChests?.map(encodeFixedTile),
   };
   const extraPart = `.x${encodeSignText(JSON.stringify(extras))}`;

@@ -1,4 +1,5 @@
 import {
+  BUFFER_SIZE,
   CHEST_SIZE,
   DEFAULT_CHEST_WORLD_SIZE,
   DEFAULT_SIGN_FONT_SIZE,
@@ -276,7 +277,7 @@ export const TERRAIN_LIFE: Record<PaintableMat, number> = {
   [MIX]: 4,
   [QUARTZ]: 4,
   [MOLTEN_QUARTZ]: 4,
-  [SAND]: 5,
+  [SAND]: 2,
   [COMPOST]: 5,
   [FERTILIZER]: 5,
   [DRY_FERTILIZER]: 4,
@@ -537,6 +538,7 @@ export interface ChestWorldSnapshot {
   portals: PortalPair[];
   chests: Map<string, ChestTile>;
   buffers: Map<string, { tx: number; ty: number }>;
+  bufferBlocks: Map<string, { tx: number; ty: number }>;
   vortices: Map<string, VortexTile>;
   rigidObjects: RigidObject[];
   slimeActive: boolean;
@@ -937,14 +939,14 @@ export class SandEngine {
   /** Forjas de 10×10, indexadas por su cuadrante inferior izquierdo */
   private forges = new Map<string, Forge>();
   /** Qué borra la goma */
-  eraseTargets = { walls: true, elements: true };
+  eraseTargets = { walls: true, elements: true, terrain: true, rigids: true };
   private portals: PortalPair[] = [];
   /** Celdas de entrada con salida: índice de la celda gemela + 1 */
   private portalMask = new Int32Array(0);
   private lastBlastTick = 0;
   private sinkMask = new Uint8Array(0);
   private holes = new Map<string, HoleTile>();
-  biome: Biome = 'arena';
+  biome: Biome = 'duna';
   bgSeed = 0;
   private flatBg = false;
   /** Color de fondo por píxel (RGB) y la clave con la que se pintó */
@@ -1151,6 +1153,7 @@ export class SandEngine {
   private chestUnlockEffects: ChestUnlockEffect[] = [];
   onSavedChestRemoved?: (chest: ChestTile) => void;
   private buffers = new Map<string, { tx: number; ty: number }>();
+  private bufferBlocks = new Map<string, { tx: number; ty: number }>();
   private bufferVersion = 0;
   private vortices = new Map<string, VortexTile>();
   private vortexIdSeq = 1;
@@ -1188,6 +1191,27 @@ export class SandEngine {
   private fireCount = 0;
   private sparkCount = 0;
   private paintCounter = 0;
+  private triggeredRecipes = new Set<string>();
+
+  private markRecipeTriggered(recipeId: string): void {
+    this.triggeredRecipes.add(recipeId);
+  }
+
+  consumeTriggeredRecipes(): string[] {
+    if (this.triggeredRecipes.size === 0) return [];
+    const list = Array.from(this.triggeredRecipes);
+    this.triggeredRecipes.clear();
+    return list;
+  }
+
+  private unlockedCraftToolsQueue = new Set<ToolMode>();
+
+  consumeUnlockedCraftTools(): ToolMode[] {
+    if (this.unlockedCraftToolsQueue.size === 0) return [];
+    const list = Array.from(this.unlockedCraftToolsQueue);
+    this.unlockedCraftToolsQueue.clear();
+    return list;
+  }
 
   // Continuous gravity vector (0° = straight down, +90° = right, 180° = up, -90° = left)
   private gravityAngle = 0;
@@ -1788,6 +1812,7 @@ export class SandEngine {
     this.defaultSignOverlays = [];
     this.chests.clear();
     this.buffers.clear();
+    this.bufferBlocks.clear();
     this.bufferVersion += 1;
     this.vortices.clear();
     this.vortexVisuals.clear();
@@ -1826,6 +1851,8 @@ export class SandEngine {
     this.sparkCount = 0;
     this.paintCounter = 0;
     this.chestUnlockEffects = [];
+    this.triggeredRecipes.clear();
+    this.unlockedCraftToolsQueue.clear();
     if (this.protectedBorder) {
       this.ensureOuterObsidianRing();
     }
@@ -5746,6 +5773,7 @@ export class SandEngine {
         state.pending.push(QUARTZ, MUD);
         state.quartz += 1;
         if (state.quartz % 10 === 0) state.pending.push(GOLD);
+        this.markRecipeTriggered('sieve-sand-water');
       }
     }
   }
@@ -6827,7 +6855,8 @@ export class SandEngine {
       // Fase 2 (t = 0.28): ahora sí el material explota lentamente y se elimina el Buffer
       if (!eff.explodedApplied && eff.progress >= 0.28) {
         eff.explodedApplied = true;
-        const matched = this.countMatInBufferTiles(eff.bufferTiles, eff.targetMat);
+        const allTiles = Array.from(this.buffers.values());
+        const matched = this.countMatInBufferTiles(allTiles.length > 0 ? allTiles : eff.bufferTiles, eff.targetMat);
         for (let m = 0; m < matched.length; m++) {
           const idx = matched[m];
           const prev = this.mat[idx];
@@ -6858,9 +6887,16 @@ export class SandEngine {
             this.vy[pick] = Math.sin(ang) * spd - 0.5;
           }
         }
-        // Eliminar el Buffer conectado
+        // Eliminar el Buffer conectado (y limpiar bloques 20x20 afectados)
         for (const t of eff.bufferTiles) {
           this.buffers.delete(t.key);
+        }
+        for (const [bKey, b] of this.bufferBlocks) {
+          const bTiles = this.bufferTilesFor(b.tx, b.ty);
+          if (bTiles.some(([bx, by]) => !this.buffers.has(`${bx},${by}`))) {
+            for (const [bx, by] of bTiles) this.buffers.delete(`${bx},${by}`);
+            this.bufferBlocks.delete(bKey);
+          }
         }
         this.bufferVersion += 1;
 
@@ -6987,7 +7023,8 @@ export class SandEngine {
       const connectedTiles = this.findConnectedBufferTilesToChest(chest);
       if (connectedTiles.length === 0) continue;
 
-      const matched = this.countMatInBufferTiles(connectedTiles, targetMat);
+      const sharedTiles = Array.from(this.buffers.values());
+      const matched = this.countMatInBufferTiles(sharedTiles, targetMat);
       if (matched.length < chest.unlockCount) continue;
 
       // Calcular centro del Buffer conectado
@@ -7046,7 +7083,7 @@ export class SandEngine {
       if (targetMat !== undefined) {
         const connected = this.findConnectedBufferTilesToChest(chest);
         if (connected.length > 0) {
-          unlockProgress = this.countMatInBufferTiles(connected, targetMat).length;
+          unlockProgress = this.countMatInBufferTiles(Array.from(this.buffers.values()), targetMat).length;
         }
       }
     }
@@ -7068,9 +7105,67 @@ export class SandEngine {
   createEmptyChestWorldSnapshot(): ChestWorldSnapshot {
     const size = DEFAULT_CHEST_WORLD_SIZE;
     const temp = new SandEngine(size, size);
+    temp.biome = 'arena';
     temp.protectedBorder = true;
     temp.ensureOuterObsidianRing();
     return temp.captureWorldSnapshot();
+  }
+
+  bufferOrigin(rawX: number, rawY: number): { left: number; top: number } {
+    const origin = SandEngine.getTileOrigin(rawX, rawY, this.height);
+    const pad = this.protectedBorder ? TILE_SIZE : 0;
+    const minLeft = pad;
+    const maxLeft = Math.max(minLeft, Math.floor((this.width - BUFFER_SIZE - pad) / TILE_SIZE) * TILE_SIZE);
+    const minTop = pad;
+    const maxTop = Math.max(minTop, Math.floor((this.height - BUFFER_SIZE - pad) / TILE_SIZE) * TILE_SIZE);
+    const left = Math.max(minLeft, Math.min(origin.left, maxLeft));
+    const top = Math.max(minTop, Math.min(origin.top, maxTop));
+    return { left, top };
+  }
+
+  private bufferTilesFor(left: number, top: number): Array<readonly [number, number]> {
+    const out: Array<readonly [number, number]> = [];
+    for (let dy = 0; dy < BUFFER_SIZE; dy += TILE_SIZE) {
+      for (let dx = 0; dx < BUFFER_SIZE; dx += TILE_SIZE) {
+        out.push([left + dx, top + dy]);
+      }
+    }
+    return out;
+  }
+
+  hasBufferBlockOverlap(left: number, top: number): boolean {
+    const tiles = this.bufferTilesFor(left, top);
+    if (tiles.some(([x, y]) => x < 0 || x + TILE_SIZE > this.width || y < 0 || y + TILE_SIZE > this.height)) {
+      return true;
+    }
+    if (tiles.some(([x, y]) => this.isProtectedBorderTile(x, y))) return true;
+    return tiles.some(([x, y]) => this.buffers.has(`${x},${y}`));
+  }
+
+  placeBufferBlock(rawX: number, rawY: number): { tx: number; ty: number } | null {
+    const { left, top } = this.bufferOrigin(rawX, rawY);
+    if (this.hasBufferBlockOverlap(left, top)) return null;
+    const key = `${left},${top}`;
+    if (this.bufferBlocks.has(key)) return null;
+    for (const [x, y] of this.bufferTilesFor(left, top)) {
+      this.buffers.set(`${x},${y}`, { tx: x, ty: y });
+    }
+    const block = { tx: left, ty: top };
+    this.bufferBlocks.set(key, block);
+    this.bufferVersion += 1;
+    return block;
+  }
+
+  private detachBufferBlock(b: { tx: number; ty: number }): void {
+    this.bufferBlocks.delete(`${b.tx},${b.ty}`);
+    for (const [x, y] of this.bufferTilesFor(b.tx, b.ty)) {
+      this.buffers.delete(`${x},${y}`);
+    }
+    this.bufferVersion += 1;
+  }
+
+  getBufferBlocks(): ReadonlyArray<{ tx: number; ty: number }> {
+    return Array.from(this.bufferBlocks.values());
   }
 
   placeBufferTile(rawX: number, rawY: number): boolean {
@@ -7222,6 +7317,7 @@ export class SandEngine {
       })),
       chests: cloneChests,
       buffers: cloneMap(this.buffers),
+      bufferBlocks: cloneMap(this.bufferBlocks),
       vortices: cloneMap(this.vortices),
       rigidObjects: this.rigidObjects.map((o) => ({ ...o })),
       slimeActive: this.slimeActive,
@@ -7278,6 +7374,9 @@ export class SandEngine {
       Array.from(snap.chests.entries()).map(([k, c]) => [k, { ...c, bufferCounts: { ...c.bufferCounts } }])
     );
     this.buffers = new Map(Array.from(snap.buffers.entries()).map(([k, v]) => [k, { ...v }]));
+    this.bufferBlocks = new Map(
+      Array.from((snap.bufferBlocks ?? new Map()).entries()).map(([k, v]) => [k, { ...v }])
+    );
     this.bufferVersion += 1;
     this.vortices = new Map(Array.from((snap.vortices ?? new Map()).entries()).map(([k, v]) => [k, { ...v }]));
     this.vortexVisuals.clear();
@@ -7480,13 +7579,23 @@ export class SandEngine {
     return total;
   }
 
-  getVortexPopupInfo(key: string): VortexPopupInfo | null {
-    const v = this.vortices.get(key);
-    if (!v) return null;
+  getVortexPopupInfo(key?: string): VortexPopupInfo | null {
+    if (key && key !== 'global') {
+      const v = this.vortices.get(key);
+      if (!v) return null;
+      return {
+        key,
+        tx: v.tx,
+        ty: v.ty,
+        ledger: { ...this.vortexLedger },
+        inventory: { ...this.vortexInventory },
+        totalCount: this.getVortexTotalCount(),
+      };
+    }
     return {
-      key,
-      tx: v.tx,
-      ty: v.ty,
+      key: 'global',
+      tx: 0,
+      ty: 0,
       ledger: { ...this.vortexLedger },
       inventory: { ...this.vortexInventory },
       totalCount: this.getVortexTotalCount(),
@@ -7509,6 +7618,7 @@ export class SandEngine {
   recoverVortexInventory(tool: ToolMode, amount = 1): void {
     if (amount <= 0) return;
     this.vortexInventory[tool] = (this.vortexInventory[tool] ?? 0) + amount;
+    this.unlockedCraftToolsQueue.add(tool);
   }
 
   hasHopperAt(left: number, top: number): boolean {
@@ -7554,7 +7664,8 @@ export class SandEngine {
       else delete this.vortexLedger[k];
     }
     this.vortexInventory[recipe.tool] = (this.vortexInventory[recipe.tool] ?? 0) + recipe.outputCount;
-    const v = vortexKey ? this.vortices.get(vortexKey) : this.vortices.values().next().value;
+    this.unlockedCraftToolsQueue.add(recipe.tool);
+    const v = vortexKey && vortexKey !== 'global' ? this.vortices.get(vortexKey) : this.vortices.values().next().value;
     if (v && recipe.cost.length > 0) {
       const rgb = FILTER_SIEVE_COLOR[FORGE_METALS[recipe.cost[0].metal].solid];
       const vis = this.getOrCreateVortexVisual(`${v.tx},${v.ty}`);
@@ -8525,6 +8636,7 @@ export class SandEngine {
     this.fireLife[i] = 0;
     this.sproutTimer[i] = 0;
     this.updated[i] = this.tickStamp;
+    this.markRecipeTriggered('compost-mud');
     return true;
   }
 
@@ -8572,6 +8684,7 @@ export class SandEngine {
     if (actualLeaves > 0) {
       this.spawnPlantDrop(targetLeft, targetTop, LEAVES, actualLeaves);
     }
+    this.markRecipeTriggered('fertilizer-mix');
     return true;
   }
 
@@ -9292,6 +9405,10 @@ export class SandEngine {
         return obj ? [{ ox: h.ox, oy: h.oy, obj: fromFloor(obj) }] : [];
       }),
       tileStates: this.exportTileStates(),
+      bufferBlocks:
+        this.bufferBlocks.size > 0
+          ? Array.from(this.bufferBlocks.values()).map((b) => [b.tx, this.height - (b.ty + BUFFER_SIZE)])
+          : undefined,
       slime: this.slimeActive
         ? { x: Math.round(this.slimeX), y: Math.round(this.height - this.slimeY) }
         : undefined,
@@ -9332,6 +9449,21 @@ export class SandEngine {
       if (tile.buffer) {
         this.placeBufferTile(left, top);
       }
+    }
+    if (data.bufferBlocks && data.bufferBlocks.length > 0) {
+      for (const [bx, fromBottom] of data.bufferBlocks) {
+        const top = this.height - fromBottom - BUFFER_SIZE;
+        if (bx < 0 || bx + BUFFER_SIZE > this.width || top < 0 || top + BUFFER_SIZE > this.height) {
+          continue;
+        }
+        const tiles = this.bufferTilesFor(bx, top);
+        if (tiles.some(([tx, ty]) => this.isProtectedBorderTile(tx, ty))) continue;
+        this.bufferBlocks.set(`${bx},${top}`, { tx: bx, ty: top });
+        for (const [tx, ty] of tiles) {
+          this.buffers.set(`${tx},${ty}`, { tx, ty });
+        }
+      }
+      this.bufferVersion += 1;
     }
 
     // Pasada 1: muros (la vida del terreno siempre inicia al máximo)
@@ -9489,7 +9621,7 @@ export class SandEngine {
 
     let removed = 0;
     if (this.rigidObjects.length > 0) {
-      if (this.eraseTargets.walls || this.eraseTargets.elements) {
+      if (this.eraseTargets.rigids) {
         removed += this.eraseRigidInRect(minX, minY, maxX + 1, maxY + 1);
       }
       // Despertar objetos dormidos cercanos por si se borró su soporte
@@ -9529,11 +9661,21 @@ export class SandEngine {
       : [];
     for (const v of doomedVortices) {
       this.detachVortex(v);
+      this.recoverVortexInventory('vortex');
       for (const [vx, vy] of this.vortexTilesFor(v.tx, v.ty)) {
         fgErasedHere.add(`${vx},${vy}`);
       }
     }
-    removed += doomed.length + doomedChests.length + doomedVortices.length;
+    const doomedBuffers = this.eraseTargets.walls
+      ? Array.from(this.bufferBlocks.values()).filter(
+          (b) => b.tx <= maxX && b.tx + BUFFER_SIZE > minX && b.ty <= maxY && b.ty + BUFFER_SIZE > minY
+        )
+      : [];
+    for (const b of doomedBuffers) {
+      this.detachBufferBlock(b);
+      this.recoverVortexInventory('buffer');
+    }
+    removed += doomed.length + doomedChests.length + doomedVortices.length + doomedBuffers.length;
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
         const i = this.idx(x, y);
@@ -9543,29 +9685,57 @@ export class SandEngine {
           const tile = SandEngine.getTileOrigin(x, y, this.height);
           if (this.isProtectedBorderTile(tile.left, tile.top)) continue;
           const key = `${tile.left},${tile.top}`;
+          const isTerrainTile = this.terrain.has(key);
           if (
-            m === WALL ||
-            m === CONVEYOR ||
-            this.hopperMask[i] !== 0 ||
-            this.filterMask[i] !== 0 ||
-            this.gateMask[i] !== 0 ||
-            this.reducers.has(key) ||
-            this.holes.has(key) ||
-            this.findPortal(key)
+            (!isTerrainTile || this.eraseTargets.terrain) &&
+            (
+              m === WALL ||
+              m === CONVEYOR ||
+              this.hopperMask[i] !== 0 ||
+              this.filterMask[i] !== 0 ||
+              this.gateMask[i] !== 0 ||
+              this.bombs.has(key) ||
+              this.reducers.has(key) ||
+              this.holes.has(key) ||
+              this.findPortal(key)
+            )
           ) {
             fgErasedHere.add(key);
             skipSignKeys?.add(key);
             const hopper = this.hoppers.get(key);
-            // El tamiz no sale del inventario de tolvas
-            if (hopper && hopper.mode !== 'sieve') this.recoverVortexInventory('hopper');
-            else if (this.bombs.has(key)) this.recoverVortexInventory('bomb');
+            if (hopper) {
+              this.recoverVortexInventory(hopper.mode === 'sieve' ? 'sieve' : 'hopper');
+            } else if (this.bombs.has(key)) {
+              this.recoverVortexInventory('bomb');
+            } else if (this.lasers.has(key)) {
+              this.recoverVortexInventory('laser');
+            } else if (this.gates.has(key)) {
+              this.recoverVortexInventory('gate');
+            } else if (this.reducers.has(key)) {
+              this.recoverVortexInventory('reducer');
+            } else if (this.conveyors.has(key) || this.filters.has(key)) {
+              this.recoverVortexInventory('conveyor');
+            } else if (this.holes.has(key)) {
+              this.recoverVortexInventory('emitter');
+            } else if (this.findPortal(key)) {
+              this.recoverVortexInventory('portal');
+            } else if (this.wallTiles.has(key) && !this.terrain.has(key)) {
+              this.recoverVortexInventory('wall');
+            }
             removed += this.eraseTileAt(tile.left, tile.top);
           } else if (
             this.signs.has(key) &&
             !fgErasedHere.has(key) &&
             !skipSignKeys?.has(key)
           ) {
-            if (this.eraseSignTile(tile.left, tile.top)) removed += 1;
+            if (this.eraseSignTile(tile.left, tile.top)) {
+              this.recoverVortexInventory('sign');
+              removed += 1;
+            }
+          } else if (this.buffers.has(key) && !fgErasedHere.has(key)) {
+            if (this.eraseBufferTile(tile.left, tile.top)) {
+              removed += 1;
+            }
           }
         }
         const m2 = this.mat[i];
@@ -10813,6 +10983,7 @@ export class SandEngine {
     this.remY[idx] = 0;
     this.waterDir[idx] = Math.random() < 0.5 ? -1 : 1;
     this.updated[idx] = this.tickStamp;
+    this.markRecipeTriggered('water-lava');
   }
 
   private igniteOil(idx: number, _x: number, _y: number, fromLava: boolean): void {
@@ -10918,6 +11089,7 @@ export class SandEngine {
     this.addCount(LEAVES, -1);
     this.addCount(COAL, 1);
     this.updated[i] = this.tickStamp;
+    this.markRecipeTriggered('leaves-lava');
     return true;
   }
 
@@ -10957,6 +11129,7 @@ export class SandEngine {
     this.addCount(LEAVES, -1);
     this.addCount(COMPOST, 1);
     this.updated[i] = this.tickStamp;
+    this.markRecipeTriggered('leaves-water');
     return true;
   }
 
@@ -11064,6 +11237,11 @@ export class SandEngine {
             this.waterDir[i] = Math.random() < 0.5 ? -1 : 1;
             this.fireLife[i] = 0;
             this.updated[i] = this.tickStamp;
+            if (molten === MOLTEN_GOLD) this.markRecipeTriggered('gold-lava');
+            else if (molten === MOLTEN_QUARTZ) this.markRecipeTriggered('quartz-lava');
+            else if (molten === MOLTEN_IRON) this.markRecipeTriggered('iron-lava');
+            else if (molten === MOLTEN_COPPER) this.markRecipeTriggered('copper-lava');
+            else if (molten === MOLTEN_OBSIDIAN) this.markRecipeTriggered('obsidian-lava');
             return;
           }
         }
@@ -11393,6 +11571,7 @@ export class SandEngine {
     if (this.fireLife[rock] > 0) return false;
     this.reactRock(rock);
     this.transmute(acid, GAS, x, y);
+    this.markRecipeTriggered('sieve-rock-acid');
     return true;
   }
 
@@ -11472,6 +11651,7 @@ export class SandEngine {
     if (this.tickSnowCondensation(i, x, y)) {
       if (this.gasCondenseCount++ % 3 < 2) {
         this.transmute(i, ACID, x, y);
+        this.markRecipeTriggered('gas-snow');
       } else {
         this.clearCell(i);
       }
@@ -13026,6 +13206,7 @@ export class SandEngine {
     this.waterDir[idx] = Math.random() < 0.5 ? -1 : 1;
     this.condenseTimer[idx] = 0;
     this.updated[idx] = this.tickStamp;
+    this.markRecipeTriggered('steam-snow');
   }
 
   /**

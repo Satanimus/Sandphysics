@@ -207,8 +207,8 @@ export const MAX_GRID_SIZE = 320;
 
 export const TILE_SIZE = 5;
 
-/** Tipo de caverna del mundo: decide el fondo y las reglas de generación */
-export type Biome = 'arena' | 'roca';
+/** Tipo de mundo o caverna: decide el fondo y las reglas de generación */
+export type Biome = 'duna' | 'arena' | 'roca';
 
 export const MIN_TOOL_SIZE = 1;
 export const MAX_TOOL_SIZE = 80;
@@ -218,10 +218,11 @@ export const DEFAULT_EXACT_BRUSH_SIZE = 10;
 
 export const MIN_OBJECT_SIZE = 1;
 export const MAX_OBJECT_SIZE = 40;
-export const DEFAULT_OBJECT_WIDTH = 6;
-export const DEFAULT_OBJECT_HEIGHT = 4;
+export const DEFAULT_OBJECT_WIDTH = 2;
+export const DEFAULT_OBJECT_HEIGHT = 3;
 
 export const CHEST_SIZE = 10;
+export const BUFFER_SIZE = 20;
 export const DEFAULT_CHEST_WORLD_SIZE = 160;
 
 export interface ChestBufferItem {
@@ -280,7 +281,7 @@ export interface VortexRecipe {
   cost: ReadonlyArray<VortexRecipeCostItem>;
 }
 
-/** Recetas de ejemplo (una por material: cuarzo, oro, cobre y hierro) */
+/** Recetas del vórtice */
 export const VORTEX_RECIPES: ReadonlyArray<VortexRecipe> = [
   {
     id: 'hopper',
@@ -309,5 +310,82 @@ export const VORTEX_RECIPES: ReadonlyArray<VortexRecipe> = [
     tool: 'forge',
     outputCount: 1,
     cost: [{ metal: 'iron', shape: '4x4', count: 1 }],
+  },
+  {
+    id: 'wall',
+    label: 'Muro',
+    tool: 'wall',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'laser',
+    label: 'Láser',
+    tool: 'laser',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'gate',
+    label: 'Compuerta',
+    tool: 'gate',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'reducer',
+    label: 'Reductor',
+    tool: 'reducer',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'sieve',
+    label: 'Tamiz',
+    tool: 'sieve',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'conveyor',
+    label: 'Cinta',
+    tool: 'conveyor',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'emitter',
+    label: 'Agujero',
+    tool: 'emitter',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'portal',
+    label: 'Portal',
+    tool: 'portal',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'sign',
+    label: 'Cartel',
+    tool: 'sign',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'buffer',
+    label: 'Buffer',
+    tool: 'buffer',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+  },
+  {
+    id: 'vortex',
+    label: 'Vórtice',
+    tool: 'vortex',
+    outputCount: 1,
+    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
   },
 ];

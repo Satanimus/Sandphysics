@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowDown,
+  Backpack,
   BookOpen,
   BoxSelect,
   BrickWall,
@@ -117,7 +118,7 @@ type ToolbarMode = '1' | '2' | 'all';
 const TOOLBAR_MODE_OPTIONS: { id: ToolbarMode; label: string }[] = [
   { id: '1', label: '1 fila' },
   { id: '2', label: '2 filas' },
-  { id: 'all', label: 'Todos' },
+  { id: 'all', label: 'Extendida' },
 ];
 
 const TOOL_OPTIONS: ToolOption[] = [
@@ -136,7 +137,7 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'portal', label: 'Portal', keyHint: 'P', description: 'Un toque crea la entrada azul y el siguiente la salida roja' },
   { id: 'sign', label: 'Cartel', keyHint: '', description: 'Capa de fondo con texto; arrastra para llenar un área rectangular y clic para editar' },
   { id: 'chest', label: 'Cofre', keyHint: '', description: 'Bloque 10×10 que contiene un mundo 160×160 cerrado con obsidiana; clic para abrir o editar' },
-  { id: 'buffer', label: 'Buffer', keyHint: '', description: 'Zona de fondo dentro de un cofre: solo las partículas aquí se cuentan para salir al mundo exterior' },
+  { id: 'buffer', label: 'Buffer', keyHint: '', description: 'Zona de fondo fija 20×20: se une al colocar otro al lado y comparte partículas en el mismo nivel o cofre' },
   { id: 'vortex', label: 'Vórtice', keyHint: '', description: 'Núcleo 20×20 (alcance 30×30) que absorbe lingotes forjados en un registro global compartido y curva partículas' },
   { id: 'sand', label: 'Arena', keyHint: '1', description: 'Granos que caen y se hunden en el agua' },
   { id: 'water', label: 'Agua', keyHint: '6', description: 'Líquido que fluye y se nivela' },
@@ -171,11 +172,33 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'object', label: 'Objeto', keyHint: 'J', description: 'Clic: crea un objeto de metal o cuarzo (peso de arena)' },
 ];
 
-const BUILD_TOOL_IDS: ToolMode[] = ['wall', 'terrain', 'laser', 'bomb', 'gate', 'reducer', 'plant', 'hopper', 'sieve', 'conveyor', 'emitter', 'portal', 'forge', 'sign', 'chest', 'buffer', 'vortex'];
+const BUILD_TOOL_IDS: ToolMode[] = ['wall', 'laser', 'bomb', 'gate', 'reducer', 'hopper', 'sieve', 'conveyor', 'emitter', 'portal', 'forge', 'sign', 'chest', 'buffer', 'vortex'];
 const SOLID_ELEMENT_IDS: ToolMode[] = ['sand', 'snow', 'mix', 'leaves', 'coal', 'rock', 'gold', 'quartz', 'iron', 'copper', 'obsidian', 'compost', 'fertilizer', 'dry_fertilizer'];
 const LIQUID_ELEMENT_IDS: ToolMode[] = ['water', 'oil', 'lava', 'molten_gold', 'molten_quartz', 'molten_iron', 'molten_copper', 'molten_obsidian', 'acid', 'mud'];
 const GAS_ELEMENT_IDS: ToolMode[] = ['steam', 'gas'];
-const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'selector', 'object'];
+const UTILITY_TOOL_IDS: ToolMode[] = ['hand', 'eraser', 'drill', 'selector', 'object', 'plant', 'terrain'];
+const HIDDEN_UTILITY_IN_NORMAL = new Set<ToolMode>(['object', 'plant', 'terrain']);
+const CRAFT_TOOL_PLURAL: Partial<Record<ToolMode, string>> = {
+  wall: 'Muros',
+  laser: 'Láseres',
+  bomb: 'Bombas',
+  gate: 'Compuertas',
+  reducer: 'Reductores',
+  hopper: 'Tolvas',
+  sieve: 'Tamices',
+  conveyor: 'Cintas',
+  emitter: 'Agujeros',
+  portal: 'Portales',
+  forge: 'Forjas',
+  sign: 'Carteles',
+  chest: 'Cofres',
+  buffer: 'Buffers',
+  vortex: 'Vórtices',
+};
+
+type DiscoveryBanner =
+  | { kind: 'recipe'; recipe: LogbookRecipe }
+  | { kind: 'craft'; tool: ToolMode; label: string; plural: string };
 
 const FILTER_OPTIONS: { id: FilterElement; label: string; color: string }[] = [
   { id: 'sand', label: 'Arena', color: '#e5b869' },
@@ -1152,11 +1175,9 @@ export default function App() {
     setToolBtnSize(clamped);
     setToolBtnSizeInput(String(clamped));
   };
-  const [horizontalToolbar, setHorizontalToolbar] = useState(false);
+  const [horizontalToolbar, setHorizontalToolbar] = useState(true);
   const [toolbarMode, setToolbarMode] = useState<ToolbarMode>('all');
   const [toolbarRowIndex, setToolbarRowIndex] = useState(0);
-  const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
-  const toolbarMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const [filterElements, setFilterElements] = useState<FilterElement[]>([]);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
@@ -1235,6 +1256,14 @@ export default function App() {
   const [ioDialog, setIoDialog] = useState<'export' | 'import' | null>(null);
   const [showLogbook, setShowLogbook] = useState(false);
   const [logbookShowNames, setLogbookShowNames] = useState(false);
+  const [creativeMode, setCreativeMode] = useState(true);
+  const [discoveredRecipes, setDiscoveredRecipes] = useState<string[]>([]);
+  const [unlockedCraftTools, setUnlockedCraftTools] = useState<ToolMode[]>([]);
+  const [discoveryQueue, setDiscoveryQueue] = useState<DiscoveryBanner[]>([]);
+  const creativeModeRef = useRef(creativeMode);
+  creativeModeRef.current = creativeMode;
+  const discoveredRecipesRef = useRef(new Set<string>());
+  const unlockedCraftToolsRef = useRef(new Set<ToolMode>());
   const [editingSign, setEditingSign] = useState<{ tx: number; ty: number; text: string; fontSize: number } | null>(null);
   const [openChest, setOpenChest] = useState<ChestPopupInfo | null>(null);
   const [openVortex, setOpenVortex] = useState<VortexPopupInfo | null>(null);
@@ -1253,6 +1282,72 @@ export default function App() {
     }, 250);
     return () => window.clearInterval(id);
   }, [openVortex?.key]);
+
+  useEffect(() => {
+    if (creativeMode) {
+      setDiscoveryQueue([]);
+    }
+  }, [creativeMode]);
+
+  useEffect(() => {
+    if (discoveryQueue.length === 0) return;
+    const timerId = window.setTimeout(() => {
+      setDiscoveryQueue((prev) => prev.slice(1));
+    }, 5500);
+    return () => window.clearTimeout(timerId);
+  }, [discoveryQueue]);
+
+  const handleRecipesTriggered = useCallback((recipeIds: string[]) => {
+    if (creativeModeRef.current) return;
+    const newlyFound: DiscoveryBanner[] = [];
+    const addedIds: string[] = [];
+    for (const id of recipeIds) {
+      if (discoveredRecipesRef.current.has(id)) continue;
+      const recipe = LOGBOOK_RECIPES.find((r) => r.id === id);
+      if (!recipe) continue;
+      discoveredRecipesRef.current.add(id);
+      addedIds.push(id);
+      newlyFound.push({ kind: 'recipe', recipe });
+    }
+    if (addedIds.length === 0) return;
+    setDiscoveredRecipes((prev) => {
+      const next = [...prev];
+      for (const id of addedIds) {
+        if (!next.includes(id)) next.push(id);
+      }
+      return next;
+    });
+    setDiscoveryQueue((prev) => [...prev, ...newlyFound]);
+  }, []);
+
+  const handleCraftToolsUnlocked = useCallback((tools: ToolMode[]) => {
+    if (creativeModeRef.current) return;
+    const newlyUnlocked: ToolMode[] = [];
+    const banners: DiscoveryBanner[] = [];
+    for (const t of tools) {
+      if (!BUILD_TOOL_IDS.includes(t)) continue;
+      if (unlockedCraftToolsRef.current.has(t)) continue;
+      const opt = TOOL_OPTIONS.find((item) => item.id === t);
+      if (!opt) continue;
+      unlockedCraftToolsRef.current.add(t);
+      newlyUnlocked.push(t);
+      banners.push({
+        kind: 'craft',
+        tool: t,
+        label: opt.label,
+        plural: CRAFT_TOOL_PLURAL[t] ?? opt.label,
+      });
+    }
+    if (newlyUnlocked.length === 0) return;
+    setUnlockedCraftTools((prev) => {
+      const next = [...prev];
+      for (const t of newlyUnlocked) {
+        if (!next.includes(t)) next.push(t);
+      }
+      return next;
+    });
+    setDiscoveryQueue((prev) => [...prev, ...banners]);
+  }, []);
   const [exportText, setExportText] = useState('');
   const [exportCopied, setExportCopied] = useState(false);
   const [importText, setImportText] = useState('');
@@ -1310,6 +1405,10 @@ export default function App() {
 
   const handSize = handSizeMode === 'default' ? DEFAULT_HAND_SIZE : handExactSize;
   const eraserSize = eraserSizeMode === 'default' ? DEFAULT_BRUSH_SIZE : eraserExactSize;
+  const effectiveEraseTargets: EraseTarget[] = useMemo(
+    () => (creativeMode ? eraseTargets : ['walls']),
+    [creativeMode, eraseTargets]
+  );
 
   const clampGrid = (n: number) => Math.max(MIN_GRID_SIZE, Math.min(MAX_GRID_SIZE, Math.round(n)));
 
@@ -1447,11 +1546,17 @@ export default function App() {
   }, []);
 
   const openExportDialog = useCallback(() => {
-    setExportText(canvasIoRef.current?.exportText(chestStack, savedChests) ?? '');
+    setExportText(
+      canvasIoRef.current?.exportText(chestStack, savedChests, {
+        creativeMode,
+        discoveredLogbook: discoveredRecipes,
+        unlockedCraftTools,
+      }) ?? ''
+    );
     setExportCopied(false);
     setShowSettings(false);
     setIoDialog('export');
-  }, [chestStack, savedChests]);
+  }, [chestStack, savedChests, creativeMode, discoveredRecipes, unlockedCraftTools]);
 
   const handleCopyExport = useCallback(async () => {
     if (!exportText) return;
@@ -1474,7 +1579,11 @@ export default function App() {
   const [quickSaveResult, setQuickSaveResult] = useState<'ok' | 'error' | null>(null);
 
   const handleQuickSave = useCallback(() => {
-    const text = canvasIoRef.current?.exportText(chestStack, savedChests);
+    const text = canvasIoRef.current?.exportText(chestStack, savedChests, {
+      creativeMode,
+      discoveredLogbook: discoveredRecipes,
+      unlockedCraftTools,
+    });
     if (!text) return;
     try {
       localStorage.setItem(QUICK_SAVE_KEY, text);
@@ -1484,7 +1593,7 @@ export default function App() {
       setQuickSaveResult('error');
     }
     window.setTimeout(() => setQuickSaveResult(null), 1500);
-  }, [chestStack, savedChests]);
+  }, [chestStack, savedChests, creativeMode, discoveredRecipes, unlockedCraftTools]);
 
   const handleDownloadExport = useCallback(() => {
     if (!exportText) return;
@@ -1523,6 +1632,25 @@ export default function App() {
     setSlimeActive(Boolean(data.slime));
     setDrillLevel(data.drillLevel ?? 1);
     setLaserLevel(data.laserLevel ?? 1);
+    const validIds = new Set(LOGBOOK_RECIPES.map((r) => r.id));
+    const loadedLogbook = Array.isArray(data.discoveredLogbook)
+      ? Array.from(new Set(data.discoveredLogbook.filter((id) => typeof id === 'string' && validIds.has(id))))
+      : [];
+    discoveredRecipesRef.current = new Set(loadedLogbook);
+    setDiscoveredRecipes(loadedLogbook);
+    const validBuildSet = new Set<ToolMode>(BUILD_TOOL_IDS);
+    const loadedUnlocked = Array.isArray(data.unlockedCraftTools)
+      ? Array.from(new Set(data.unlockedCraftTools.filter((id): id is ToolMode => validBuildSet.has(id))))
+      : Object.entries(data.vortexInventory ?? {})
+          .filter(([k, cnt]) => validBuildSet.has(k as ToolMode) && typeof cnt === 'number' && cnt > 0)
+          .map(([k]) => k as ToolMode);
+    unlockedCraftToolsRef.current = new Set(loadedUnlocked);
+    setUnlockedCraftTools(loadedUnlocked);
+    setDiscoveryQueue([]);
+    if (typeof data.creativeMode === 'boolean') {
+      creativeModeRef.current = data.creativeMode;
+      setCreativeMode(data.creativeMode);
+    }
     setSelectedSavedChestId(null);
     setChestStack([]);
     setOpenChest(null);
@@ -1823,8 +1951,31 @@ export default function App() {
     setLevelMenu(null);
   }, []);
 
+  const isToolAvailable = useCallback(
+    (id: ToolMode) => {
+      if (creativeMode) return true;
+      if (SOLID_ELEMENT_IDS.includes(id) || LIQUID_ELEMENT_IDS.includes(id) || GAS_ELEMENT_IDS.includes(id)) {
+        return false;
+      }
+      if (HIDDEN_UTILITY_IN_NORMAL.has(id)) return false;
+      if (BUILD_TOOL_IDS.includes(id)) {
+        return unlockedCraftTools.includes(id);
+      }
+      return true;
+    },
+    [creativeMode, unlockedCraftTools]
+  );
+
+  useEffect(() => {
+    if (tool !== null && !isToolAvailable(tool)) {
+      closeAllToolMenus();
+      setTool(null);
+    }
+  }, [tool, isToolAvailable, closeAllToolMenus]);
+
   const openToolMenu = useCallback(
     (id: ToolMode) => {
+      if (!isToolAvailable(id)) return;
       closeAllToolMenus();
       setTool(id);
       if (id === 'terrain') setTerrainMenuOpen(true);
@@ -1839,15 +1990,16 @@ export default function App() {
       else if (id === 'reducer') setReducerMenuOpen(true);
       else if (id === 'chest') setChestMenuOpen(true);
     },
-    [closeAllToolMenus]
+    [closeAllToolMenus, isToolAvailable]
   );
 
   const handleSelectTool = useCallback(
     (id: ToolMode) => {
+      if (!isToolAvailable(id)) return;
       closeAllToolMenus();
       setTool((current) => (current === id ? null : id));
     },
-    [closeAllToolMenus]
+    [closeAllToolMenus, isToolAvailable]
   );
 
   const clearToolHoldTimer = useCallback(() => {
@@ -1911,6 +2063,7 @@ export default function App() {
 
   const handlePickStaticBlock = useCallback(
     (config: PickedBlockConfig) => {
+      if (!isToolAvailable(config.tool)) return;
       closeAllToolMenus();
       if (config.tool === 'wall') {
         setTool('wall');
@@ -1960,7 +2113,7 @@ export default function App() {
         setTool('plant');
       }
     },
-    [closeAllToolMenus]
+    [closeAllToolMenus, isToolAvailable]
   );
 
   const handleSelectToolbarMode = useCallback((next: ToolbarMode) => {
@@ -1975,20 +2128,11 @@ export default function App() {
       }
       return next;
     });
-    setToolbarMenuOpen(false);
   }, []);
-
-  const handleCycleToolbarRows = useCallback(() => {
-    if (toolbarMode === '1') {
-      setToolbarRowIndex((idx) => (idx + 1) % 4);
-    } else if (toolbarMode === '2') {
-      setToolbarRowIndex((idx) => (idx + 1) % 2);
-    }
-  }, [toolbarMode]);
 
   // Close inline toolbar popovers when clicking outside them
   useEffect(() => {
-    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !toolbarMenuOpen && !terrainMenuOpen && !forgeMenuOpen && !reducerMenuOpen && !chestMenuOpen && !levelMenu) return;
+    if (!filterMenuOpen && !emitterMenuOpen && !hopperMenuOpen && !handMenuOpen && !eraserMenuOpen && !objectMenuOpen && !terrainMenuOpen && !forgeMenuOpen && !reducerMenuOpen && !chestMenuOpen && !levelMenu) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (terrainMenuOpen && terrainWrapRef.current && !terrainWrapRef.current.contains(target)) {
@@ -2025,13 +2169,10 @@ export default function App() {
       if (chestMenuOpen && chestWrapRef.current && !chestWrapRef.current.contains(target)) {
         setChestMenuOpen(false);
       }
-      if (toolbarMenuOpen && toolbarMenuWrapRef.current && !toolbarMenuWrapRef.current.contains(target)) {
-        setToolbarMenuOpen(false);
-      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, toolbarMenuOpen, terrainMenuOpen, forgeMenuOpen, reducerMenuOpen, chestMenuOpen, levelMenu]);
+  }, [filterMenuOpen, emitterMenuOpen, hopperMenuOpen, handMenuOpen, eraserMenuOpen, objectMenuOpen, terrainMenuOpen, forgeMenuOpen, reducerMenuOpen, chestMenuOpen, levelMenu]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2049,7 +2190,6 @@ export default function App() {
         setIoDialog(null);
         setShowLogbook(false);
         setEditingSign(null);
-        setToolbarMenuOpen(false);
         setFilterMenuOpen(false);
         setEmitterMenuOpen(false);
         setHopperMenuOpen(false);
@@ -2063,13 +2203,13 @@ export default function App() {
         setLevelMenu(null);
         setTool(null);
       } else if (e.key === 'l' || e.key === 'L') {
-        setTool('laser');
+        handleSelectTool('laser');
       } else if (e.key === 'x' || e.key === 'X') {
         handleSelectTool('bomb');
       } else if (e.key === 't' || e.key === 'T') {
-        setTool('terrain');
+        handleSelectTool('terrain');
       } else if (e.key === 'q' || e.key === 'Q') {
-        setTool('drill');
+        handleSelectTool('drill');
       } else if (e.key === 's' || e.key === 'S') {
         handleSelectTool('selector');
       } else if (e.key === 'j' || e.key === 'J') {
@@ -2146,10 +2286,12 @@ export default function App() {
 
   const toolById = (id: ToolMode) => TOOL_OPTIONS.find((t) => t.id === id)!;
   const buildTools = BUILD_TOOL_IDS.map(toolById);
+  const visibleBuildTools = creativeMode ? buildTools : buildTools.filter((t) => unlockedCraftTools.includes(t.id));
   const solidElementTools = SOLID_ELEMENT_IDS.map(toolById);
   const liquidElementTools = LIQUID_ELEMENT_IDS.map(toolById);
   const gasElementTools = GAS_ELEMENT_IDS.map(toolById);
   const utilityTools = UTILITY_TOOL_IDS.map(toolById);
+  const visibleUtilityTools = creativeMode ? utilityTools : utilityTools.filter((t) => !HIDDEN_UTILITY_IN_NORMAL.has(t.id));
   const toolIconSize = Math.max(14, Math.min(48, Math.round(toolBtnSize * 0.68)));
   const toolLabelSize = Math.max(8, Math.min(12, Math.round(toolBtnSize * 0.25)));
   const toolPopupTriSize = Math.max(6, Math.min(10, Math.round(toolBtnSize * 0.2)));
@@ -2291,7 +2433,9 @@ export default function App() {
         title={
           isActive
             ? `${item.label}${item.keyHint ? ` (${item.keyHint})` : ''}${sizeHint} — clic para deseleccionar${popupHint}`
-            : `${item.label}${item.keyHint ? ` (${item.keyHint})` : ''}${sizeHint} · ${item.description}${popupHint}`
+            : `${item.label}${item.keyHint ? ` (${item.keyHint})` : ''}${sizeHint} · ${
+                !creativeMode && item.id === 'eraser' ? 'Borra objetos crafteables' : item.description
+              }${popupHint}`
         }
         onPointerDown={(e) => {
           if (!hasPopup) return;
@@ -2376,7 +2520,7 @@ export default function App() {
             hopperDirection={hopperDirection}
             reducerWidth={reducerWidth}
             reducerOrientation={reducerOrientation}
-            eraseTargets={eraseTargets}
+            eraseTargets={effectiveEraseTargets}
             className={`w-full h-full ${isActive ? '' : ELEMENT_ICON_COLOR[item.id] ?? ''}`}
           />
         </span>
@@ -2633,33 +2777,35 @@ export default function App() {
               ariaLabel="Opciones de goma"
               className="w-[164px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1.5"
             >
-              <div className="flex flex-col gap-1" role="group" aria-label="Qué borra la goma">
-                {ERASE_OPTIONS.map((opt) => {
-                  const checked = eraseTargets.includes(opt.id);
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      onClick={() => handleToggleEraseTarget(opt.id)}
-                      className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap ${
-                        checked
-                          ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
-                          : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="w-3 h-3" style={{ backgroundColor: opt.color }} />
-                        {opt.label}
-                      </span>
-                      {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
-                    </button>
-                  );
-                })}
-              </div>
+              {creativeMode && (
+                <div className="flex flex-col gap-1" role="group" aria-label="Qué borra la goma">
+                  {ERASE_OPTIONS.map((opt) => {
+                    const checked = eraseTargets.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        onClick={() => handleToggleEraseTarget(opt.id)}
+                        className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap ${
+                          checked
+                            ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
+                            : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className="w-3 h-3" style={{ backgroundColor: opt.color }} />
+                          {opt.label}
+                        </span>
+                        {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-              <div className="border-t border-[#2a2d33] pt-1">
+              <div className={creativeMode ? 'border-t border-[#2a2d33] pt-1' : ''}>
                 {renderBrushSizeSection(
                   eraserSize,
                   eraserSizeMode,
@@ -3187,15 +3333,15 @@ export default function App() {
     [chestStack]
   );
 
-  const row1Build = (
-    <div key="row-build" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 1: Construcción">
-      {buildTools.map(renderToolButton)}
+  const row1Tools = (
+    <div key="row-tools" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 1: Herramientas">
+      {visibleUtilityTools.map(renderToolButton)}
     </div>
   );
 
-  const row2Tools = (
-    <div key="row-tools" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 2: Herramientas">
-      {utilityTools.map(renderToolButton)}
+  const row2Build = (
+    <div key="row-build" className="flex items-center justify-start gap-[1px] shrink-0" role="group" aria-label="Fila 2: Bloques">
+      {visibleBuildTools.map(renderToolButton)}
     </div>
   );
 
@@ -3213,22 +3359,39 @@ export default function App() {
     </div>
   );
 
-  const allToolbarRows = [row1Build, row2Tools, row3Solids, row4LiquidsAndGases];
+  const activeToolbarRows = creativeMode
+    ? [row1Tools, row2Build, row3Solids, row4LiquidsAndGases]
+    : visibleBuildTools.length > 0
+      ? [row1Tools, row2Build]
+      : [row1Tools];
+  const twoRowPairCount = Math.max(1, Math.ceil(activeToolbarRows.length / 2));
+  const safeOneRowIndex = toolbarRowIndex % activeToolbarRows.length;
+  const safeTwoRowIndex = toolbarRowIndex % twoRowPairCount;
   const visibleToolbarRows =
     toolbarMode === '1'
-      ? [allToolbarRows[toolbarRowIndex % 4]]
+      ? [activeToolbarRows[safeOneRowIndex]]
       : toolbarMode === '2'
-        ? toolbarRowIndex % 2 === 0
-          ? [row1Build, row2Tools]
-          : [row3Solids, row4LiquidsAndGases]
-        : allToolbarRows;
+        ? activeToolbarRows.slice(safeTwoRowIndex * 2, safeTwoRowIndex * 2 + 2)
+        : activeToolbarRows;
 
   const toolbarRowLabel =
     toolbarMode === '1'
-      ? String((toolbarRowIndex % 4) + 1)
-      : toolbarRowIndex % 2 === 0
-        ? '1-2'
-        : '3-4';
+      ? String(safeOneRowIndex + 1)
+      : safeTwoRowIndex === 0
+        ? activeToolbarRows.length > 1
+          ? '1-2'
+          : '1'
+        : activeToolbarRows.length > 3
+          ? '3-4'
+          : '3';
+
+  const handleCycleToolbarRows = () => {
+    if (toolbarMode === '1') {
+      setToolbarRowIndex((idx) => (idx + 1) % activeToolbarRows.length);
+    } else if (toolbarMode === '2') {
+      setToolbarRowIndex((idx) => (idx + 1) % twoRowPairCount);
+    }
+  };
 
 
   return (
@@ -3260,7 +3423,7 @@ export default function App() {
               <div
                 role="region"
                 aria-label="Ajustes de simulación, color, dimensiones y barra de información"
-                className="absolute top-full left-0 mt-1.5 z-30 bg-[#181614] border border-[#3a342d] p-2.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2 w-max max-w-[calc(100vw-24px)]"
+                className="absolute top-full left-0 mt-1.5 z-30 bg-[#181614] border border-[#3a342d] p-2.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2 w-max max-w-[calc(100vw-24px)] max-h-[calc(100dvh-76px)] overflow-y-auto"
               >
                 {/* Nivel 1: Pause - Reset */}
                 <div className="flex items-center gap-1.5 text-xs font-mono" role="group" aria-label="Simulación">
@@ -3397,8 +3560,18 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Nivel 3: Barra información y Luz de terreno */}
+                {/* Nivel 3: Modo creativo, Barra información y Luz de terreno */}
                 <div className="flex flex-col gap-2 pt-1.5 border-t border-[#2d2822]">
+                  <label className="flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                    <input
+                      type="checkbox"
+                      checked={creativeMode}
+                      onChange={(e) => setCreativeMode(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                    />
+                    <span>Modo creativo</span>
+                  </label>
+
                   <label className="flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
                     <input
                       type="checkbox"
@@ -3464,6 +3637,79 @@ export default function App() {
                       />
                     </span>
                   </button>
+                </div>
+
+                {/* Nivel 3b: Modo de barra de herramientas */}
+                <div className="flex flex-col gap-1.5 pt-1.5 border-t border-[#2d2822]">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#d5ccbe]">
+                    <Rows3 className="w-3.5 h-3.5 text-[#e5a94c]" aria-hidden="true" />
+                    <span>Barra de herramientas</span>
+                  </div>
+                  <div role="radiogroup" aria-label="Filas visibles" className="grid grid-cols-3 gap-1">
+                    {TOOLBAR_MODE_OPTIONS.map((opt) => {
+                      const checked = toolbarMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={checked}
+                          onClick={() => handleSelectToolbarMode(opt.id)}
+                          className={`min-h-[28px] px-2 flex items-center justify-center gap-1 text-[11px] font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                            checked
+                              ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
+                              : 'bg-[#141311] border-[#302b25] text-[#c2c7cf] hover:border-[#e5a94c]'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <label className="flex items-center gap-1.5 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                      <input
+                        type="checkbox"
+                        checked={showLabels}
+                        onChange={(e) => setShowLabels(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                      />
+                      <span>Mostrar nombres</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
+                      <input
+                        type="checkbox"
+                        checked={horizontalToolbar}
+                        onChange={(e) => setHorizontalToolbar(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
+                      />
+                      <span>Horizontal</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[#d5ccbe]">
+                    <label htmlFor="toolbar-btn-size" className="whitespace-nowrap select-none">
+                      Botones
+                    </label>
+                    <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors shrink-0">
+                      <input
+                        id="toolbar-btn-size"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_TOOL_BTN_SIZE}
+                        max={MAX_TOOL_BTN_SIZE}
+                        step={1}
+                        value={toolBtnSizeInput}
+                        onChange={(e) => handleToolBtnSizeChange(e.target.value)}
+                        onBlur={handleToolBtnSizeBlur}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur();
+                        }}
+                        aria-label="Tamaño de los botones de la barra de herramientas en píxeles"
+                        className="w-11 h-[26px] px-1 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
+                      />
+                      <span className="pr-1.5 text-[10px] font-mono text-[#7c7366] select-none">px</span>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Nivel 4: Importar / Exportar */}
@@ -3662,9 +3908,15 @@ export default function App() {
               ))}
           </div>
 
-          {/* Right-aligned undo + toolbar display mode controls */}
+          {/* Right-aligned mine generator (creative), undo + inventory controls */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <MineGenerator onGenerate={(data) => loadLevel({ ...data, drillLevel, laserLevel })} />
+            {creativeMode && (
+              <MineGenerator
+                width={gridWidth}
+                height={gridHeight}
+                onGenerate={(data) => loadLevel({ ...data, drillLevel, laserLevel })}
+              />
+            )}
             <button
               type="button"
               onClick={handleUndo}
@@ -3684,102 +3936,30 @@ export default function App() {
               <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
 
-            <div ref={toolbarMenuWrapRef} className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => setToolbarMenuOpen((v) => !v)}
-                aria-expanded={toolbarMenuOpen}
-                aria-haspopup="menu"
-                aria-label="Modo de barra de herramientas"
-                title="Modo de barra de herramientas"
-                className={`w-[30px] h-[30px] flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-                  toolbarMenuOpen
-                    ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
-                    : 'bg-[#181614] border-[#302b25] text-[#9e9486] hover:border-[#e5a94c] hover:text-[#f5efe4]'
-                }`}
-              >
-                <Rows3 className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-
-              {toolbarMenuOpen && (
-                <div
-                  role="dialog"
-                  aria-label="Modo de barra de herramientas"
-                  className="absolute top-full right-0 mt-1.5 z-30 min-w-[168px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
-                >
-                  <div role="radiogroup" aria-label="Filas visibles" className="flex flex-col gap-1">
-                    {TOOLBAR_MODE_OPTIONS.map((opt) => {
-                      const checked = toolbarMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={checked}
-                          onClick={() => handleSelectToolbarMode(opt.id)}
-                          className={`min-h-[34px] px-2.5 flex items-center justify-between gap-2 text-xs font-medium border transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
-                            checked
-                              ? 'bg-[#2a2d32] border-[#9aa0aa] text-[#f2ece1]'
-                              : 'bg-[#1a1c1f] border-[#2e3238] text-[#c2c7cf] hover:border-[#525861]'
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          {checked && <Check className="w-3.5 h-3.5 text-[#c0c6d0]" strokeWidth={2.5} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="my-0.5 border-t border-[#2a2d33]" aria-hidden="true" />
-
-                  <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
-                    <input
-                      type="checkbox"
-                      checked={showLabels}
-                      onChange={(e) => setShowLabels(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
-                    />
-                    <span>Mostrar nombres</span>
-                  </label>
-                  <label className="min-h-[32px] px-2 flex items-center gap-2 text-xs text-[#d5ccbe] cursor-pointer select-none hover:text-[#f5efe4]">
-                    <input
-                      type="checkbox"
-                      checked={horizontalToolbar}
-                      onChange={(e) => setHorizontalToolbar(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#e5a94c] cursor-pointer"
-                    />
-                    <span>Horizontal</span>
-                  </label>
-
-                  <div className="my-0.5 border-t border-[#2a2d33]" aria-hidden="true" />
-
-                  <div className="min-h-[34px] px-2 flex items-center justify-between gap-2 text-xs text-[#d5ccbe]">
-                    <label htmlFor="toolbar-btn-size" className="whitespace-nowrap select-none">
-                      Botones
-                    </label>
-                    <div className="flex items-center bg-[#141311] border border-[#342e27] focus-within:border-[#e5a94c] transition-colors shrink-0">
-                      <input
-                        id="toolbar-btn-size"
-                        type="number"
-                        inputMode="numeric"
-                        min={MIN_TOOL_BTN_SIZE}
-                        max={MAX_TOOL_BTN_SIZE}
-                        step={1}
-                        value={toolBtnSizeInput}
-                        onChange={(e) => handleToolBtnSizeChange(e.target.value)}
-                        onBlur={handleToolBtnSizeBlur}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') e.currentTarget.blur();
-                        }}
-                        aria-label="Tamaño de los botones de la barra de herramientas en píxeles"
-                        className="w-11 h-[26px] px-1 bg-transparent text-right font-mono tabular-nums text-xs text-[#f5efe4] focus:outline-none"
-                      />
-                      <span className="pr-1.5 text-[10px] font-mono text-[#7c7366] select-none">px</span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const info = canvasIoRef.current?.getVortexPopupInfo('global');
+                if (!info) return;
+                closeAllToolMenus();
+                setShowSettings(false);
+                setShowLogbook(false);
+                setIoDialog(null);
+                setEditingSign(null);
+                setOpenChest(null);
+                setOpenVortex(info);
+              }}
+              aria-expanded={Boolean(openVortex)}
+              aria-label="Abrir inventario"
+              title="Inventario"
+              className={`w-[30px] h-[30px] flex items-center justify-center border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c] ${
+                openVortex
+                  ? 'bg-[#e5a94c] border-[#e5a94c] text-[#17130d]'
+                  : 'bg-[#181614] border-[#302b25] text-[#9e9486] hover:border-[#e5a94c] hover:text-[#f5efe4]'
+              }`}
+            >
+              <Backpack className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
       </header>
@@ -3792,19 +3972,19 @@ export default function App() {
           aria-label="Barra de herramientas"
           className="relative z-20 self-start shrink-0 flex items-stretch justify-start gap-1 bg-[#181614] border border-[#2f2a24] p-1 max-w-full"
         >
-          {toolbarMode !== 'all' && (
+          {toolbarMode !== 'all' && activeToolbarRows.length > 1 && (
             <button
               type="button"
               onClick={handleCycleToolbarRows}
               aria-label={
                 toolbarMode === '1'
-                  ? `Cambiar fila de herramientas (actual: fila ${(toolbarRowIndex % 4) + 1} de 4)`
-                  : `Cambiar filas de herramientas (actual: ${toolbarRowIndex % 2 === 0 ? 'filas 1 y 2' : 'filas 3 y 4'})`
+                  ? `Cambiar fila de herramientas (actual: fila ${safeOneRowIndex + 1} de ${activeToolbarRows.length})`
+                  : `Cambiar filas de herramientas (actual: bloque ${safeTwoRowIndex + 1} de ${twoRowPairCount})`
               }
               title={
                 toolbarMode === '1'
-                  ? `Fila ${(toolbarRowIndex % 4) + 1} de 4 · Pulsa para alternar`
-                  : `${toolbarRowIndex % 2 === 0 ? 'Filas 1 y 2' : 'Filas 3 y 4'} · Pulsa para alternar`
+                  ? `Fila ${safeOneRowIndex + 1} de ${activeToolbarRows.length} · Pulsa para alternar`
+                  : `Pulsa para alternar filas`
               }
               className="w-7 sm:w-8 flex flex-col items-center justify-center gap-0.5 bg-[#1d1a17] border border-[#2d2822] hover:border-[#e5a94c] text-[#b7ad9f] hover:text-[#f5efe4] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e5a94c]"
             >
@@ -3859,17 +4039,22 @@ export default function App() {
               })}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setTool((cur) => (cur === 'buffer' ? null : 'buffer'))}
-                className={`h-[26px] px-2 text-[11px] font-medium border transition-colors whitespace-nowrap ${
-                  tool === 'buffer'
-                    ? 'bg-[#0c261f] text-[#d1fae5] border-[#34d399]'
-                    : 'bg-[#141311] text-[#6ee7b7] border-[#275e4d] hover:border-[#34d399]'
-                }`}
-              >
-                Buffer
-              </button>
+              {(creativeMode || unlockedCraftTools.includes('buffer')) && (
+                <button
+                  type="button"
+                  onClick={() => setTool((cur) => (cur === 'buffer' ? null : 'buffer'))}
+                  className={`h-[26px] px-2 flex items-center gap-1.5 text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                    tool === 'buffer'
+                      ? 'bg-[#0c261f] text-[#d1fae5] border-[#34d399]'
+                      : 'bg-[#141311] text-[#6ee7b7] border-[#275e4d] hover:border-[#34d399]'
+                  }`}
+                >
+                  <span>Buffer</span>
+                  <span className="px-1 py-0.2 text-[9px] font-bold font-mono bg-[#b4832b] text-[#14110b] border border-[#f8d45c]">
+                    {stats.inventory.buffer ?? 0}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleExitToLevel(chestStack.length - 1)}
@@ -3921,7 +4106,8 @@ export default function App() {
               onZoomChange={setZoom}
               onHopperDirection={setHopperDirection}
               onReducerOrientation={setReducerOrientation}
-              eraseTargets={eraseTargets}
+              eraseTargets={effectiveEraseTargets}
+              creativeMode={creativeMode}
               onStats={setStats}
               onHoverInfo={setHoverInfo}
               onFirstInteract={handleFirstInteract}
@@ -3960,6 +4146,8 @@ export default function App() {
                 setOpenChest(null);
                 setOpenVortex(info);
               }}
+              onRecipesTriggered={handleRecipesTriggered}
+              onCraftToolsUnlocked={handleCraftToolsUnlocked}
               ioRef={canvasIoRef}
             />
 
@@ -3989,6 +4177,106 @@ export default function App() {
                 Pausado
               </div>
             )}
+
+            {!creativeMode && discoveryQueue.length > 0 && (() => {
+              const banner = discoveryQueue[0];
+              if (banner.kind === 'craft') {
+                return (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    onClick={() => {
+                      setDiscoveryQueue((prev) => prev.slice(1));
+                      const info = canvasIoRef.current?.getVortexPopupInfo('global');
+                      if (info) setOpenVortex(info);
+                    }}
+                    className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[min(94%,460px)] w-max bg-[#181614]/95 border border-[#e5a94c] shadow-[0_12px_32px_rgba(0,0,0,0.75)] px-3 py-2 flex items-center justify-between gap-2.5 cursor-pointer hover:border-[#f5efe4] transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <LogbookToken item={{ tool: banner.tool, name: banner.label }} showNames={false} />
+                      <p className="text-xs leading-snug text-[#f5efe4]">
+                        ¡Genial! Ahora ya puedes fabricar{' '}
+                        <span className="font-semibold text-[#e5a94c]">{banner.plural}</span> desde el inventario.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Cerrar aviso"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDiscoveryQueue((prev) => prev.slice(1));
+                      }}
+                      className="w-5 h-5 flex items-center justify-center text-[#9e9486] hover:text-[#f5efe4] shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              }
+              const discovered = banner.recipe;
+              const outputNames = discovered.outputs.map((o) => o.name).join(' + ');
+              const inputNames = discovered.inputs.map((inp) => inp.name).join(' + ');
+              return (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  onClick={() => {
+                    setDiscoveryQueue((prev) => prev.slice(1));
+                    setShowLogbook(true);
+                  }}
+                  className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[min(94%,460px)] w-max bg-[#181614]/95 border border-[#e5a94c] shadow-[0_12px_32px_rgba(0,0,0,0.75)] px-3 py-2 flex flex-col gap-1.5 cursor-pointer hover:border-[#f5efe4] transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <BookOpen className="w-4 h-4 text-[#e5a94c] shrink-0 mt-0.5" aria-hidden="true" />
+                      <p className="text-xs leading-snug text-[#f5efe4]">
+                        <span className="font-semibold text-[#e5a94c]">Bitácora actualizada:</span>{' '}
+                        ¡Genial! Has aprendido a hacer{' '}
+                        <span className="font-medium text-[#f5efe4]">
+                          {outputNames} = {inputNames}
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Cerrar aviso de bitácora"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDiscoveryQueue((prev) => prev.slice(1));
+                      }}
+                      className="w-5 h-5 flex items-center justify-center text-[#9e9486] hover:text-[#f5efe4] shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                    {discovered.sieveOnly && (
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        <LogbookToken
+                          item={{ tool: 'sieve', name: 'Tamiz' }}
+                          showNames={false}
+                        />
+                        <span className="text-xs font-mono font-semibold text-[#e5a94c]">:</span>
+                      </span>
+                    )}
+                    {discovered.outputs.map((out, idx) => (
+                      <span key={`${discovered.id}-banner-out-${idx}`} className="inline-flex items-center gap-1.5">
+                        {idx > 0 && <span className="text-xs font-mono text-[#9e9486]">+</span>}
+                        <LogbookToken item={out} showNames={false} />
+                      </span>
+                    ))}
+                    <span className="text-xs font-mono text-[#9e9486] px-0.5">=</span>
+                    {discovered.inputs.map((inp, idx) => (
+                      <span key={`${discovered.id}-banner-in-${idx}`} className="inline-flex items-center gap-1.5">
+                        {idx > 0 && <span className="text-xs font-mono text-[#9e9486]">+</span>}
+                        <LogbookToken item={inp} showNames={false} />
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -4121,6 +4409,11 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-[#e5a94c]" aria-hidden="true" />
                 <h2 className="text-sm font-semibold text-[#f5efe4]">Bitácora</h2>
+                {!creativeMode && (
+                  <span className="text-[11px] font-mono tabular-nums text-[#8d8477]">
+                    {discoveredRecipes.length}/{LOGBOOK_RECIPES.length}
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -4143,57 +4436,69 @@ export default function App() {
             </label>
 
             <div className="overflow-y-auto flex flex-col gap-1.5 pr-1">
-              {LOGBOOK_RECIPES.map((recipe) => (
-                <div
-                  key={recipe.id}
-                  className="bg-[#141311] border border-[#2a251f] px-2.5 py-2 flex flex-col gap-1"
-                >
-                  <div className="flex flex-wrap items-start gap-1.5">
-                    {recipe.sieveOnly && (
-                      <span className="inline-flex items-start gap-1 shrink-0">
-                        <LogbookToken
-                          item={{ tool: 'sieve', name: 'Tamiz' }}
-                          showNames={logbookShowNames}
-                        />
-                        <span className="h-7 flex items-center text-xs font-mono font-semibold text-[#e5a94c]">
-                          :
+              {(() => {
+                const visibleRecipes = creativeMode
+                  ? LOGBOOK_RECIPES
+                  : LOGBOOK_RECIPES.filter((r) => discoveredRecipes.includes(r.id));
+                if (visibleRecipes.length === 0) {
+                  return (
+                    <div className="bg-[#141311] border border-[#2a251f] px-3 py-5 text-center text-xs text-[#8d8477] leading-relaxed">
+                      La bitácora está vacía. Combina elementos en el escenario para descubrir nuevas transformaciones.
+                    </div>
+                  );
+                }
+                return visibleRecipes.map((recipe) => (
+                  <div
+                    key={recipe.id}
+                    className="bg-[#141311] border border-[#2a251f] px-2.5 py-2 flex flex-col gap-1"
+                  >
+                    <div className="flex flex-wrap items-start gap-1.5">
+                      {recipe.sieveOnly && (
+                        <span className="inline-flex items-start gap-1 shrink-0">
+                          <LogbookToken
+                            item={{ tool: 'sieve', name: 'Tamiz' }}
+                            showNames={logbookShowNames}
+                          />
+                          <span className="h-7 flex items-center text-xs font-mono font-semibold text-[#e5a94c]">
+                            :
+                          </span>
                         </span>
+                      )}
+
+                      {recipe.inputs.map((inp, idx) => (
+                        <span key={`${recipe.id}-in-${idx}`} className="inline-flex items-start gap-1.5">
+                          {idx > 0 && (
+                            <span className="h-7 flex items-center text-xs font-mono text-[#9e9486]">
+                              +
+                            </span>
+                          )}
+                          <LogbookToken item={inp} showNames={logbookShowNames} />
+                        </span>
+                      ))}
+
+                      <span className="h-7 flex items-center text-xs font-mono text-[#9e9486] px-0.5">
+                        =
+                      </span>
+
+                      {recipe.outputs.map((out, idx) => (
+                        <span key={`${recipe.id}-out-${idx}`} className="inline-flex items-start gap-1.5">
+                          {idx > 0 && (
+                            <span className="h-7 flex items-center text-xs font-mono text-[#9e9486]">
+                              +
+                            </span>
+                          )}
+                          <LogbookToken item={out} showNames={logbookShowNames} />
+                        </span>
+                      ))}
+                    </div>
+                    {recipe.note && (
+                      <span className="text-[10px] text-[#8d8477] leading-tight">
+                        {recipe.note}
                       </span>
                     )}
-
-                    {recipe.inputs.map((inp, idx) => (
-                      <span key={`${recipe.id}-in-${idx}`} className="inline-flex items-start gap-1.5">
-                        {idx > 0 && (
-                          <span className="h-7 flex items-center text-xs font-mono text-[#9e9486]">
-                            +
-                          </span>
-                        )}
-                        <LogbookToken item={inp} showNames={logbookShowNames} />
-                      </span>
-                    ))}
-
-                    <span className="h-7 flex items-center text-xs font-mono text-[#9e9486] px-0.5">
-                      =
-                    </span>
-
-                    {recipe.outputs.map((out, idx) => (
-                      <span key={`${recipe.id}-out-${idx}`} className="inline-flex items-start gap-1.5">
-                        {idx > 0 && (
-                          <span className="h-7 flex items-center text-xs font-mono text-[#9e9486]">
-                            +
-                          </span>
-                        )}
-                        <LogbookToken item={out} showNames={logbookShowNames} />
-                      </span>
-                    ))}
                   </div>
-                  {recipe.note && (
-                    <span className="text-[10px] text-[#8d8477] leading-tight">
-                      {recipe.note}
-                    </span>
-                  )}
-                </div>
-              ))}
+                ));
+              })()}
             </div>
           </div>
         </div>
@@ -4769,8 +5074,8 @@ export default function App() {
               if (e.target === e.currentTarget) setOpenVortex(null);
             }}
           >
-            <div className="w-full max-w-[336px] bg-[#181614] border border-[#3d352d] shadow-2xl overflow-hidden text-[#f2ece1]">
-              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#2e2822] bg-[#141210]">
+            <div className="w-full max-w-[336px] max-h-[88dvh] flex flex-col bg-[#181614] border border-[#3d352d] shadow-2xl overflow-hidden text-[#f2ece1]">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#2e2822] bg-[#141210] shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-4 h-4 shrink-0 flex items-center justify-center border border-[#a78bfa]/70 bg-[#1e1038]">
                     <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className="w-3 h-3" aria-hidden="true">
@@ -4791,7 +5096,7 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="p-2.5 flex flex-col gap-2.5">
+              <div className="p-2.5 flex flex-col gap-2.5 overflow-y-auto min-h-0">
                 {rows.length === 0 ? (
                   <div className="py-2 text-center text-[11px] text-[#8d8477] border border-[#2c2722] bg-[#141210]">
                     Sin lingotes
@@ -4832,106 +5137,125 @@ export default function App() {
                   </table>
                 )}
 
-                <table className="w-full border-collapse border border-[#2c2722] text-[11px]">
-                  <thead>
-                    <tr className="bg-[#12100e] text-[#9b9286] border-b border-[#2c2722]">
-                      <th className="py-1 px-2 text-left font-medium">Receta</th>
-                      <th className="py-1 px-2 text-left font-medium border-l border-[#2c2722]">Costo</th>
-                      <th className="py-1 px-2 text-right font-medium border-l border-[#2c2722] w-[66px]">Crear</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {VORTEX_RECIPES.map((recipe, idx) => {
-                      const maxCrafts = recipe.cost.reduce((minAcc, item) => {
-                        const have = openVortex.ledger[`${item.metal}_${item.shape}` as VortexLedgerKey] ?? 0;
-                        return Math.min(minAcc, Math.floor(have / Math.max(1, item.count)));
-                      }, Number.POSITIVE_INFINITY);
-                      const safeMaxCrafts = Number.isFinite(maxCrafts) ? maxCrafts : 0;
-                      const maxUnits = safeMaxCrafts * recipe.outputCount;
-                      const canCraft = safeMaxCrafts > 0;
-                      const owned = openVortex.inventory[recipe.tool] ?? 0;
-
-                      return (
-                        <tr
-                          key={recipe.id}
-                          className={idx % 2 === 0 ? 'bg-[#171513]' : 'bg-[#201d19]'}
-                        >
-                          <td className="py-1 px-2">
-                            <span className="inline-flex items-center gap-1.5 text-[#ede6da] font-medium whitespace-nowrap">
-                              {showIcons && (
-                                <ToolIcon
-                                  tool={recipe.tool}
-                                  filterElements={filterElements}
-                                  emitterElement={emitterElement}
-                                  terrainElement={terrainElement}
-                                  hopperMode={hopperMode}
-                                  hopperDirection={hopperDirection}
-                                  reducerWidth={reducerWidth}
-                                  reducerOrientation={reducerOrientation}
-                                  eraseTargets={eraseTargets}
-                                  className="w-3.5 h-3.5 shrink-0"
-                                />
-                              )}
-                              {showText && <span>{recipe.label}</span>}
-                              <span className="font-mono text-[10px] text-[#9b9286] tabular-nums">({owned})</span>
-                            </span>
-                          </td>
-                          <td className="py-1 px-2 border-l border-[#2c2722]">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {recipe.cost.map((item) => {
-                                const meta = FORGE_METAL_META[item.metal];
-                                const have = openVortex.ledger[`${item.metal}_${item.shape}` as VortexLedgerKey] ?? 0;
-                                const shapeText = item.shape === '2x3' ? '2×3' : '4×4';
-                                return (
-                                  <span
-                                    key={`${item.metal}_${item.shape}`}
-                                    title={`${meta.label} ${shapeText} ×${item.count}`}
-                                    className={`inline-flex items-center gap-1 font-mono text-[10px] whitespace-nowrap ${have >= item.count ? 'text-[#ede6da]' : 'text-[#7c7469]'}`}
-                                  >
-                                    {showIcons && renderIngotGrid(item.metal, item.shape)}
-                                    {showText && (
-                                      <span className="font-sans text-[10px]">
-                                        {meta.label} <span className="font-mono text-[#a79e92]">{shapeText}</span>
-                                      </span>
-                                    )}
-                                    <span>×{item.count}</span>
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          </td>
-                          <td className="py-1 px-1.5 text-right border-l border-[#2c2722]">
-                            <button
-                              type="button"
-                              disabled={!canCraft}
-                              onClick={() => {
-                                const res = canvasIoRef.current?.consumeVortexRecipe(recipe.id, openVortex.key);
-                                if (!res?.ok) return;
-                                setOpenVortex((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        ledger: res.ledger as VortexPopupInfo['ledger'],
-                                        inventory: res.inventory as VortexPopupInfo['inventory'],
-                                        totalCount: res.totalCount,
-                                      }
-                                    : prev
-                                );
-                              }}
-                              className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold border transition whitespace-nowrap tabular-nums ${
-                                canCraft
-                                  ? 'bg-[#b4832b] border-[#f8d45c] text-[#17130d] hover:brightness-110'
-                                  : 'bg-[#141210] border-[#2c2722] text-[#5e564d] cursor-not-allowed'
-                              }`}
-                            >
-                              +{recipe.outputCount} ({maxUnits})
-                            </button>
-                          </td>
-                        </tr>
+                {(() => {
+                  const visibleVortexRecipes = creativeMode
+                    ? VORTEX_RECIPES
+                    : VORTEX_RECIPES.filter(
+                        (recipe) =>
+                          unlockedCraftTools.includes(recipe.tool) || (openVortex.inventory[recipe.tool] ?? 0) > 0
                       );
-                    })}
-                  </tbody>
-                </table>
+
+                  if (visibleVortexRecipes.length === 0) {
+                    return (
+                      <div className="py-2.5 px-3 text-center text-[11px] text-[#8d8477] border border-[#2c2722] bg-[#141210]">
+                        Sin recetas aprendidas. Recoge bloques explorando para aprender a fabricarlos.
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <table className="w-full border-collapse border border-[#2c2722] text-[11px]">
+                      <thead>
+                        <tr className="bg-[#12100e] text-[#9b9286] border-b border-[#2c2722]">
+                          <th className="py-1 px-2 text-left font-medium">Receta</th>
+                          <th className="py-1 px-2 text-left font-medium border-l border-[#2c2722]">Costo</th>
+                          <th className="py-1 px-2 text-right font-medium border-l border-[#2c2722] w-[66px]">Crear</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleVortexRecipes.map((recipe, idx) => {
+                          const maxCrafts = recipe.cost.reduce((minAcc, item) => {
+                            const have = openVortex.ledger[`${item.metal}_${item.shape}` as VortexLedgerKey] ?? 0;
+                            return Math.min(minAcc, Math.floor(have / Math.max(1, item.count)));
+                          }, Number.POSITIVE_INFINITY);
+                          const safeMaxCrafts = Number.isFinite(maxCrafts) ? maxCrafts : 0;
+                          const maxUnits = safeMaxCrafts * recipe.outputCount;
+                          const canCraft = safeMaxCrafts > 0;
+                          const owned = openVortex.inventory[recipe.tool] ?? 0;
+
+                          return (
+                            <tr
+                              key={recipe.id}
+                              className={idx % 2 === 0 ? 'bg-[#171513]' : 'bg-[#201d19]'}
+                            >
+                              <td className="py-1 px-2">
+                                <span className="inline-flex items-center gap-1.5 text-[#ede6da] font-medium whitespace-nowrap">
+                                  {showIcons && (
+                                    <ToolIcon
+                                      tool={recipe.tool}
+                                      filterElements={filterElements}
+                                      emitterElement={emitterElement}
+                                      terrainElement={terrainElement}
+                                      hopperMode={hopperMode}
+                                      hopperDirection={hopperDirection}
+                                      reducerWidth={reducerWidth}
+                                      reducerOrientation={reducerOrientation}
+                                      eraseTargets={eraseTargets}
+                                      className="w-3.5 h-3.5 shrink-0"
+                                    />
+                                  )}
+                                  {showText && <span>{recipe.label}</span>}
+                                  <span className="font-mono text-[10px] text-[#9b9286] tabular-nums">({owned})</span>
+                                </span>
+                              </td>
+                              <td className="py-1 px-2 border-l border-[#2c2722]">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {recipe.cost.map((item) => {
+                                    const meta = FORGE_METAL_META[item.metal];
+                                    const have = openVortex.ledger[`${item.metal}_${item.shape}` as VortexLedgerKey] ?? 0;
+                                    const shapeText = item.shape === '2x3' ? '2×3' : '4×4';
+                                    return (
+                                      <span
+                                        key={`${item.metal}_${item.shape}`}
+                                        title={`${meta.label} ${shapeText} ×${item.count}`}
+                                        className={`inline-flex items-center gap-1 font-mono text-[10px] whitespace-nowrap ${have >= item.count ? 'text-[#ede6da]' : 'text-[#7c7469]'}`}
+                                      >
+                                        {showIcons && renderIngotGrid(item.metal, item.shape)}
+                                        {showText && (
+                                          <span className="font-sans text-[10px]">
+                                            {meta.label} <span className="font-mono text-[#a79e92]">{shapeText}</span>
+                                          </span>
+                                        )}
+                                        <span>×{item.count}</span>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                              <td className="py-1 px-1.5 text-right border-l border-[#2c2722]">
+                                <button
+                                  type="button"
+                                  disabled={!canCraft}
+                                  onClick={() => {
+                                    const res = canvasIoRef.current?.consumeVortexRecipe(recipe.id, openVortex.key);
+                                    if (!res?.ok) return;
+                                    setOpenVortex((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            ledger: res.ledger as VortexPopupInfo['ledger'],
+                                            inventory: res.inventory as VortexPopupInfo['inventory'],
+                                            totalCount: res.totalCount,
+                                          }
+                                        : prev
+                                    );
+                                  }}
+                                  className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold border transition whitespace-nowrap tabular-nums ${
+                                    canCraft
+                                      ? 'bg-[#b4832b] border-[#f8d45c] text-[#17130d] hover:brightness-110'
+                                      : 'bg-[#141210] border-[#2c2722] text-[#5e564d] cursor-not-allowed'
+                                  }`}
+                                >
+                                  +{recipe.outputCount} ({maxUnits})
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  );
+                })()}
 
                 <div className="flex items-center justify-center">
                   <div className="inline-flex border border-[#2c2722] bg-[#12100e] overflow-hidden text-[10px]">

@@ -1,37 +1,31 @@
 import { useState } from 'react';
 import { Pickaxe, X } from 'lucide-react';
-import { DEFAULT_GRID_HEIGHT, DEFAULT_GRID_WIDTH, MAX_GRID_SIZE, TILE_SIZE, type Biome } from './types';
+import { type Biome } from './types';
 import type { LevelData } from './levelCodec';
 import { generateMine } from './generator';
 import { BIOMAS } from './rules';
 
-const MIN_MINE_SIZE = 80;
-// En pantallas táctiles la mina se limita al tamaño predeterminado
-const MAX_MINE_SIZE = window.matchMedia('(pointer: coarse)').matches ? DEFAULT_GRID_WIDTH : MAX_GRID_SIZE;
 const FIELD = 'h-[26px] w-full px-1.5 bg-[#121110] border border-[#2b2620] text-xs text-[#f5efe4] focus:outline-none focus:border-[#e5a94c]';
 
-export function MineGenerator({ onGenerate }: { onGenerate: (data: LevelData) => void }) {
+export function MineGenerator({
+  width,
+  height,
+  onGenerate,
+}: {
+  width: number;
+  height: number;
+  onGenerate: (data: LevelData) => void;
+}) {
   const [open, setOpen] = useState(false);
-  const [biome, setBiome] = useState<Biome>('arena');
-  const [level, setLevel] = useState(1);
-  const [width, setWidth] = useState(String(DEFAULT_GRID_WIDTH));
-  const [height, setHeight] = useState(String(DEFAULT_GRID_HEIGHT));
+  const [biome, setBiome] = useState<Biome>('duna');
+  const [level, setLevel] = useState(0);
   const [seed, setSeed] = useState('');
   const [report, setReport] = useState('');
   const [first, last] = BIOMAS[biome].niveles;
 
-  const size = (raw: string, fallback: number) => {
-    const n = Number(raw) || fallback;
-    return Math.round(Math.max(MIN_MINE_SIZE, Math.min(MAX_MINE_SIZE, n)) / TILE_SIZE) * TILE_SIZE;
-  };
-
   const generate = () => {
     const used = seed.trim() === '' ? Math.floor(Math.random() * 1e6) : Number(seed) || 0;
-    const w = size(width, DEFAULT_GRID_WIDTH);
-    const h = size(height, DEFAULT_GRID_HEIGHT);
-    setWidth(String(w));
-    setHeight(String(h));
-    const mine = generateMine({ biome, level, width: w, height: h, seed: used });
+    const mine = generateMine({ biome, level, width, height, seed: used });
     onGenerate(mine.data);
     setReport(`Semilla ${used} · ${mine.report}`);
   };
@@ -70,7 +64,9 @@ export function MineGenerator({ onGenerate }: { onGenerate: (data: LevelData) =>
               }}
             >
               {Object.entries(BIOMAS).map(([id, b]) => (
-                <option key={id} value={id}>{b.nombre} ({b.niveles[0]}–{b.niveles[1]})</option>
+                <option key={id} value={id}>
+                  {b.niveles[0] === b.niveles[1] ? `${b.nombre} (${b.niveles[0]})` : `${b.nombre} (${b.niveles[0]}–${b.niveles[1]})`}
+                </option>
               ))}
             </select>
           </label>
@@ -82,16 +78,6 @@ export function MineGenerator({ onGenerate }: { onGenerate: (data: LevelData) =>
               ))}
             </select>
           </label>
-          <div className="grid grid-cols-2 gap-1.5">
-            <label>
-              Ancho (px)
-              <input className={FIELD} inputMode="numeric" value={width} onChange={(e) => setWidth(e.target.value)} />
-            </label>
-            <label>
-              Alto (px)
-              <input className={FIELD} inputMode="numeric" value={height} onChange={(e) => setHeight(e.target.value)} />
-            </label>
-          </div>
           <label>
             Semilla (vacía = aleatoria)
             <input className={FIELD} inputMode="numeric" value={seed} onChange={(e) => setSeed(e.target.value)} />

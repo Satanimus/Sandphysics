@@ -52,6 +52,18 @@ export const GENERAL = {
 };
 
 export const BIOMAS: Record<Biome, Bioma> = {
+  duna: {
+    nombre: 'Duna',
+    niveles: [0, 0],
+    terreno: [[SAND, 100]],
+    aire: { base: 65 },
+    agua: { base: 7 },
+    arena: { base: 18 },
+    plantas: { base: 5 },
+    piedra: { base: 0 },
+    lava: [0, 0],
+    especiales: {},
+  },
   arena: {
     nombre: 'Arena',
     niveles: [1, 5],
