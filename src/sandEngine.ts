@@ -19,9 +19,10 @@ import {
   type ReducerWidth,
   type RigidObject,
   type SimStats,
-  FORGE_SHAPES,
+  INGOT_AREA,
+  INGOT_HEIGHT,
+  INGOT_WIDTH,
   type Biome,
-  type ForgeShape,
   type ForgeMetal,
   VORTEX_SIZE,
   VORTEX_ACTION_SIZE,
@@ -460,7 +461,6 @@ interface Forge {
   tx: number;
   ty: number;
   dir: HopperDirection;
-  shape: ForgeShape;
   metal: ForgeMetal;
   count: number;
   wait: number;
@@ -597,6 +597,15 @@ export interface ChestTile {
   unlockCount?: number;
 }
 
+export interface LockedChestBufferOverlay {
+  tx: number;
+  ty: number;
+  size: number;
+  element: FilterElement;
+  pending: number;
+  total: number;
+}
+
 export interface ChestUnlockSparkle {
   x: number;
   y: number;
@@ -700,7 +709,7 @@ export type FixedTileSnapshot =
   | { kind: 'hopper'; tx: number; ty: number; dir: HopperDirection; out: HopperDirection; mode: HopperMode }
   | { kind: 'hole'; tx: number; ty: number; mat: PaintableMat | null }
   | { kind: 'portal'; tx: number; ty: number; side: 'a' | 'b'; partner: { tx: number; ty: number } | null }
-  | { kind: 'forge'; tx: number; ty: number; dir: HopperDirection; shape: ForgeShape; metal: ForgeMetal; count: number; isOrigin: boolean }
+  | { kind: 'forge'; tx: number; ty: number; dir: HopperDirection; metal: ForgeMetal; count: number; isOrigin: boolean }
   | { kind: 'sign'; tx: number; ty: number; text: string; fontSize: number }
   | { kind: 'gate'; tx: number; ty: number; open: boolean }
   | { kind: 'reducer'; tx: number; ty: number; width: ReducerWidth; orient: ReducerOrientation }
@@ -1032,7 +1041,13 @@ export class SandEngine {
   private terrainClock = 0;
   private terrainLightingEnabled = true;
   private terrainDepthBuf = new Uint8Array(0);
+  private terrainLightBuf = new Uint8Array(0);
+  private terrainOpenBuf = new Uint8Array(0);
   private terrainLavaBuf = new Uint8Array(0);
+  private terrainVisitBuf = new Int32Array(0);
+  private terrainQueueBuf = new Int32Array(0);
+  private terrainCompBuf = new Int32Array(0);
+  private terrainLightVisitId = 1;
   private terrainLightCols = 0;
   private terrainLightRows = 0;
   private terrainLightPhaseY = 0;
@@ -3361,17 +3376,6 @@ export class SandEngine {
     const dist = Math.hypot(dx, dy);
     if (dist > maxDist) return false;
 
-    if (!tile.isPlant) {
-      this.ensureTerrainLightGrid();
-      const cols = this.terrainLightCols;
-      const rows = this.terrainLightRows;
-      const phaseY = this.terrainLightPhaseY;
-      const tc = tile.tx / TILE_SIZE;
-      const tr = (tile.ty - phaseY) / TILE_SIZE + 1;
-      if (tc < 0 || tc >= cols || tr < 0 || tr >= rows) return false;
-      if (this.terrainDepthBuf[tr * cols + tc] !== 0) return false;
-    }
-
     if (dist < 0.5) return true;
     this.ensureTerrainMask();
     const W = this.width;
@@ -3392,11 +3396,11 @@ export class SandEngine {
   }
 
   /**
-   * Calcula el nivel de iluminación de cada bloque de terreno en grilla compacta:
-   * - 255: no es bloque de terreno
-   * - 0: exterior expuesto a espacio libre, partículas o lava (100 %)
-   * - 1: siguiente fila interior (50 %)
-   * - 2: interior profundo (oscuro)
+   * Calcula la iluminación por cuadrante combinando:
+   * 1) Tamaño de cavidad conectada (aire o partículas):
+   *    <10 => 0 %, 10-14 => 30 %, 15-19 => 65 %, 20+ (o borde superior) => 100 %
+   * 2) Caída gradual hacia el interior del terreno (30-32 % por capa)
+   * 3) Luz de lava (radio de 3 cuadrantes) y luz radial del slime activo
    */
   private ensureTerrainLightGrid(): void {
     const W = this.width;
@@ -3410,16 +3414,28 @@ export class SandEngine {
     this.terrainLightRows = rows;
     this.terrainLightPhaseY = phaseY;
 
-    if (this.terrainDepthBuf.length < total) {
+    if (this.terrainLightBuf.length < total) {
       this.terrainDepthBuf = new Uint8Array(total);
+      this.terrainLightBuf = new Uint8Array(total);
+      this.terrainOpenBuf = new Uint8Array(total);
       this.terrainLavaBuf = new Uint8Array(total);
+      this.terrainVisitBuf = new Int32Array(total);
+      this.terrainQueueBuf = new Int32Array(total);
+      this.terrainCompBuf = new Int32Array(total);
     }
-    const depth = this.terrainDepthBuf;
-    const lava = this.terrainLavaBuf;
-    depth.fill(255, 0, total);
-    lava.fill(0, 0, total);
 
-    if (this.terrain.size === 0) return;
+    const depth = this.terrainDepthBuf;
+    const light = this.terrainLightBuf;
+    const open = this.terrainOpenBuf;
+    const lava = this.terrainLavaBuf;
+    const visited = this.terrainVisitBuf;
+    const queue = this.terrainQueueBuf;
+    const comp = this.terrainCompBuf;
+
+    depth.fill(255, 0, total);
+    light.fill(0, 0, total);
+    open.fill(0, 0, total);
+    lava.fill(0, 0, total);
 
     const tileCoords = (tx: number, ty: number) => ({
       c: tx / TILE_SIZE,
@@ -3429,81 +3445,192 @@ export class SandEngine {
     for (const tile of this.terrain.values()) {
       const { c, r } = tileCoords(tile.tx, tile.ty);
       if (c >= 0 && c < cols && r >= 0 && r < rows) {
-        depth[r * cols + c] = 2;
+        depth[r * cols + c] = 1;
       }
     }
 
-    const isOpenNeighbor = (nc: number, nr: number): boolean => {
-      if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) return false;
-      const nCell = nr * cols + nc;
-      if (depth[nCell] !== 255) return false;
-      const ntx = nc * TILE_SIZE;
-      const nty = (nr - 1) * TILE_SIZE + phaseY;
-      if (ntx + TILE_SIZE <= 0 || ntx >= W || nty + TILE_SIZE <= 0 || nty >= H) return false;
-      const sx = ntx < 0 ? 0 : ntx + 2 < W ? ntx + 2 : W - 1;
-      const sy = nty < 0 ? 0 : nty + 2 < H ? nty + 2 : H - 1;
-      const m = this.mat[sy * W + sx];
-      return m !== WALL && m !== CONVEYOR;
-    };
+    const hasAnyLava = this.lavaCount > 0;
 
-    const touchesLavaEdge = (tx: number, ty: number): boolean => {
-      const topY = ty - 1;
-      const botY = ty + TILE_SIZE;
-      const leftX = tx - 1;
-      const rightX = tx + TILE_SIZE;
-      for (let k = 0; k < TILE_SIZE; k++) {
-        const gx = tx + k;
-        if (gx >= 0 && gx < W) {
-          if (topY >= 0 && this.mat[topY * W + gx] === LAVA) return true;
-          if (botY < H && this.mat[botY * W + gx] === LAVA) return true;
-        }
-        const gy = ty + k;
-        if (gy >= 0 && gy < H) {
-          if (leftX >= 0 && this.mat[gy * W + leftX] === LAVA) return true;
-          if (rightX < W && this.mat[gy * W + rightX] === LAVA) return true;
-        }
-      }
-      return false;
-    };
+    // 1. Marcar cuadrantes libres (aire o partículas sueltas) y detectar lava
+    for (let r = 0; r < rows; r++) {
+      const nty = (r - 1) * TILE_SIZE + phaseY;
+      const y0 = Math.max(0, nty);
+      const y1 = Math.min(H - 1, nty + TILE_SIZE - 1);
+      if (y0 > y1) continue;
+      for (let c = 0; c < cols; c++) {
+        const cell = r * cols + c;
+        const ntx = c * TILE_SIZE;
+        const x0 = Math.max(0, ntx);
+        const x1 = Math.min(W - 1, ntx + TILE_SIZE - 1);
+        if (x0 > x1) continue;
 
-    for (const tile of this.terrain.values()) {
-      const { c, r } = tileCoords(tile.tx, tile.ty);
-      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
-      const cell = r * cols + c;
-      if (touchesLavaEdge(tile.tx, tile.ty)) {
-        lava[cell] = 1;
-        depth[cell] = 0;
-        continue;
-      }
-      if (
-        isOpenNeighbor(c - 1, r) ||
-        isOpenNeighbor(c + 1, r) ||
-        isOpenNeighbor(c, r - 1) ||
-        isOpenNeighbor(c, r + 1)
-      ) {
-        depth[cell] = 0;
+        if (hasAnyLava) {
+          let foundLava = false;
+          for (let gy = y0; gy <= y1 && !foundLava; gy++) {
+            const rowOff = gy * W;
+            for (let gx = x0; gx <= x1; gx++) {
+              if (this.mat[rowOff + gx] === LAVA) {
+                foundLava = true;
+                break;
+              }
+            }
+          }
+          if (foundLava) {
+            lava[cell] = 1;
+          }
+        }
+
+        if (depth[cell] !== 255) continue;
+        const sx = ntx < 0 ? 0 : ntx + 2 < W ? ntx + 2 : W - 1;
+        const sy = nty < 0 ? 0 : nty + 2 < H ? nty + 2 : H - 1;
+        const m = this.mat[sy * W + sx];
+        if (m !== WALL && m !== CONVEYOR) {
+          open[cell] = 1;
+        }
       }
     }
 
-    for (const tile of this.terrain.values()) {
-      const { c, r } = tileCoords(tile.tx, tile.ty);
-      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
-      const cell = r * cols + c;
-      if (depth[cell] === 0) continue;
-      if (
-        (c > 0 && depth[cell - 1] === 0) ||
-        (c < cols - 1 && depth[cell + 1] === 0) ||
-        (r > 0 && depth[cell - cols] === 0) ||
-        (r < rows - 1 && depth[cell + cols] === 0)
-      ) {
-        depth[cell] = 1;
+    // 2. Flood-fill de cavidades libres para medir el área conectada de cada espacio
+    this.terrainLightVisitId += 1;
+    if (this.terrainLightVisitId > 0x70000000) {
+      visited.fill(0, 0, total);
+      this.terrainLightVisitId = 1;
+    }
+    const stamp = this.terrainLightVisitId;
+
+    for (let cell = 0; cell < total; cell++) {
+      if (open[cell] === 0 || visited[cell] === stamp) continue;
+      let qHead = 0;
+      let qTail = 0;
+      let compLen = 0;
+      let touchesSky = false;
+
+      visited[cell] = stamp;
+      queue[qTail++] = cell;
+
+      while (qHead < qTail) {
+        const cur = queue[qHead++];
+        comp[compLen++] = cur;
+        const cr = Math.floor(cur / cols);
+        const cc = cur - cr * cols;
+        const nty = (cr - 1) * TILE_SIZE + phaseY;
+        if (nty <= 0) touchesSky = true;
+
+        if (cc > 0) {
+          const n = cur - 1;
+          if (open[n] !== 0 && visited[n] !== stamp) {
+            visited[n] = stamp;
+            queue[qTail++] = n;
+          }
+        }
+        if (cc < cols - 1) {
+          const n = cur + 1;
+          if (open[n] !== 0 && visited[n] !== stamp) {
+            visited[n] = stamp;
+            queue[qTail++] = n;
+          }
+        }
+        if (cr > 0) {
+          const n = cur - cols;
+          if (open[n] !== 0 && visited[n] !== stamp) {
+            visited[n] = stamp;
+            queue[qTail++] = n;
+          }
+        }
+        if (cr < rows - 1) {
+          const n = cur + cols;
+          if (open[n] !== 0 && visited[n] !== stamp) {
+            visited[n] = stamp;
+            queue[qTail++] = n;
+          }
+        }
       }
+
+      const baseLight = touchesSky || compLen >= 20 ? 100 : compLen >= 15 ? 65 : compLen >= 10 ? 30 : 0;
+      if (baseLight > 0) {
+        for (let i = 0; i < compLen; i++) {
+          light[comp[i]] = baseLight;
+        }
+      }
+    }
+
+    // 3. Emisión de luz de lava (siempre brilla y propaga calor 100 > 50 > 10)
+    if (hasAnyLava) {
+      for (let cell = 0; cell < total; cell++) {
+        if (lava[cell] !== 0) light[cell] = 100;
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        for (let r = 0; r < rows; r++) {
+          const rowOff = r * cols;
+          for (let c = 0; c < cols; c++) {
+            const cell = rowOff + c;
+            if (lava[cell] === 0) continue;
+            const cur = light[cell];
+            const nextLight = cur >= 85 ? 50 : cur >= 45 ? 10 : 0;
+            if (nextLight <= 0) continue;
+            if (c > 0 && nextLight > light[cell - 1]) {
+              light[cell - 1] = nextLight;
+              lava[cell - 1] = 1;
+            }
+            if (c < cols - 1 && nextLight > light[cell + 1]) {
+              light[cell + 1] = nextLight;
+              lava[cell + 1] = 1;
+            }
+            if (r > 0 && nextLight > light[cell - cols]) {
+              light[cell - cols] = nextLight;
+              lava[cell - cols] = 1;
+            }
+            if (r < rows - 1 && nextLight > light[cell + cols]) {
+              light[cell + cols] = nextLight;
+              lava[cell + cols] = 1;
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Propagación rápida hacia el interior del terreno: borde recibe luz de la cavidad, luego cae 100 > 50 > 10 > 0
+    for (let r = 0; r < rows; r++) {
+      const rowOff = r * cols;
+      for (let c = 0; c < cols; c++) {
+        const cell = rowOff + c;
+        if (open[cell] === 0) continue;
+        const curLight = light[cell];
+        if (curLight <= 0) continue;
+        if (c > 0 && open[cell - 1] === 0 && curLight > light[cell - 1]) light[cell - 1] = curLight;
+        if (c < cols - 1 && open[cell + 1] === 0 && curLight > light[cell + 1]) light[cell + 1] = curLight;
+        if (r > 0 && open[cell - cols] === 0 && curLight > light[cell - cols]) light[cell - cols] = curLight;
+        if (r < rows - 1 && open[cell + cols] === 0 && curLight > light[cell + cols]) light[cell + cols] = curLight;
+      }
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      for (let r = 0; r < rows; r++) {
+        const rowOff = r * cols;
+        for (let c = 0; c < cols; c++) {
+          const cell = rowOff + c;
+          if (open[cell] !== 0) continue;
+          const cur = light[cell];
+          const nextLight = cur >= 85 ? 50 : cur >= 45 ? 10 : 0;
+          if (nextLight <= 0) continue;
+          if (c > 0 && open[cell - 1] === 0 && nextLight > light[cell - 1]) light[cell - 1] = nextLight;
+          if (c < cols - 1 && open[cell + 1] === 0 && nextLight > light[cell + 1]) light[cell + 1] = nextLight;
+          if (r > 0 && open[cell - cols] === 0 && nextLight > light[cell - cols]) light[cell - cols] = nextLight;
+          if (r < rows - 1 && open[cell + cols] === 0 && nextLight > light[cell + cols]) light[cell + cols] = nextLight;
+        }
+      }
+    }
+
+    // Mantener depth sincronizado (0 = iluminado, 1 = penumbra, 2 = oscuridad) por compatibilidad
+    for (let cell = 0; cell < total; cell++) {
+      if (depth[cell] === 255) continue;
+      const l = light[cell];
+      depth[cell] = l >= 85 ? 0 : l >= 30 ? 1 : 2;
     }
   }
 
   /**
-   * Con el slime activo, el taladro solo funciona sobre bloques de terreno iluminados al 100 %
-   * sin ningún bloque oscurecido (50 % u oscuro) entre el personaje y el bloque objetivo.
+   * Con el slime activo, el taladro puede picar cualquier bloque alcanzable
+   * con línea de visión despejada (sin importar su nivel de iluminación).
    */
   canMineTerrainAt(gx: number, gy: number): boolean {
     if (!this.slimeActive) return true;
@@ -3511,17 +3638,6 @@ export class SandEngine {
     const { left, top } = SandEngine.getTileOrigin(gx, gy, this.height);
     const tile = this.terrain.get(`${left},${top}`);
     if (!tile) return false;
-
-    this.ensureTerrainLightGrid();
-    const cols = this.terrainLightCols;
-    const rows = this.terrainLightRows;
-    const phaseY = this.terrainLightPhaseY;
-    const depth = this.terrainDepthBuf;
-
-    const tc = left / TILE_SIZE;
-    const tr = (top - phaseY) / TILE_SIZE + 1;
-    if (tc < 0 || tc >= cols || tr < 0 || tr >= rows) return false;
-    if (depth[tr * cols + tc] !== 0) return false;
 
     const x0 = this.slimeX;
     const y0 = this.slimeY;
@@ -3532,23 +3648,26 @@ export class SandEngine {
     const dist = Math.hypot(dx, dy);
     if (dist < 1) return true;
 
+    this.ensureTerrainMask();
+    const W = this.width;
+    const H = this.height;
+    const mask = this.terrainMask;
+    const xEnd = left + TILE_SIZE;
+    const yEnd = top + TILE_SIZE;
     const steps = Math.ceil(dist / 0.8);
     for (let k = 1; k < steps; k++) {
       const t = k / steps;
-      const px = x0 + dx * t;
-      const py = y0 + dy * t;
-      const c = Math.floor(px / TILE_SIZE);
-      const r = Math.floor((py - phaseY) / TILE_SIZE) + 1;
-      if (c === tc && r === tr) break;
-      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
-      const d = depth[r * cols + c];
-      if (d !== 255 && d > 0) return false;
+      const ix = Math.floor(x0 + dx * t);
+      const iy = Math.floor(y0 + dy * t);
+      if (ix >= left && ix < xEnd && iy >= top && iy < yEnd) return true;
+      if (ix < 0 || ix >= W || iy < 0 || iy >= H) continue;
+      if (mask[iy * W + ix] !== 0) return false;
     }
     return true;
   }
 
   /**
-   * Iluminación liviana por bloque de terreno (sin raycasting).
+   * Iluminación escalonada por cuadrante sobre terreno, muros y partículas atrapadas.
    */
   private renderTerrainLighting(): void {
     if (!this.terrainLightingEnabled || this.terrain.size === 0) return;
@@ -3561,56 +3680,83 @@ export class SandEngine {
     const rows = this.terrainLightRows;
     const phaseY = this.terrainLightPhaseY;
     const depth = this.terrainDepthBuf;
+    const light = this.terrainLightBuf;
     const lava = this.terrainLavaBuf;
 
-    const sr = 14;
-    const sg = 13;
-    const sb = 12;
-    for (const tile of this.terrain.values()) {
-      const c = tile.tx / TILE_SIZE;
-      const r = (tile.ty - phaseY) / TILE_SIZE + 1;
-      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
-      const cell = r * cols + c;
-      const d = depth[cell];
-      const warm = lava[cell] !== 0;
-      if (d === 0 && !warm) continue;
+    // Tinte oscuro acorde al bioma para sombras más ricas y naturales
+    const sr = this.biome === 'roca' ? 10 : this.biome === 'arena' ? 18 : 20;
+    const sg = this.biome === 'roca' ? 12 : this.biome === 'arena' ? 13 : 14;
+    const sb = this.biome === 'roca' ? 19 : this.biome === 'arena' ? 10 : 11;
 
-      const x0 = Math.max(0, tile.tx);
-      const x1 = Math.min(W - 1, tile.tx + TILE_SIZE - 1);
-      const y0 = Math.max(0, tile.ty);
-      const y1 = Math.min(H - 1, tile.ty + TILE_SIZE - 1);
+    for (let r = 0; r < rows; r++) {
+      const ty = (r - 1) * TILE_SIZE + phaseY;
+      const y0 = Math.max(0, ty);
+      const y1 = Math.min(H - 1, ty + TILE_SIZE - 1);
+      if (y0 > y1) continue;
+      for (let c = 0; c < cols; c++) {
+        const tx = c * TILE_SIZE;
+        const x0 = Math.max(0, tx);
+        const x1 = Math.min(W - 1, tx + TILE_SIZE - 1);
+        if (x0 > x1) continue;
 
-      if (d === 0) {
-        for (let gy = y0; gy <= y1; gy++) {
-          const row = gy * W;
-          for (let gx = x0; gx <= x1; gx++) {
-            const p = (row + gx) * 4;
-            data[p] = clampByte(data[p] + 20);
-            data[p + 1] = clampByte(data[p + 1] + 8);
-            data[p + 2] = clampByte(data[p + 2] - 4);
+        const cell = r * cols + c;
+        const l = light[cell];
+        const isTerrain = depth[cell] !== 255;
+        const warm = lava[cell] !== 0 && isTerrain;
+
+        if (l >= 85 && !warm) continue;
+
+        if (l >= 85) {
+          // Borde de roca tocando lava: brillo cálido
+          for (let gy = y0; gy <= y1; gy++) {
+            const row = gy * W;
+            for (let gx = x0; gx <= x1; gx++) {
+              const p = (row + gx) * 4;
+              data[p] = clampByte(data[p] + 20);
+              data[p + 1] = clampByte(data[p + 1] + 8);
+              data[p + 2] = clampByte(data[p + 2] - 4);
+            }
           }
-        }
-      } else if (d === 1) {
-        for (let gy = y0; gy <= y1; gy++) {
-          const row = gy * W;
-          for (let gx = x0; gx <= x1; gx++) {
-            const p = (row + gx) * 4;
-            data[p] = (data[p] + sr) >> 1;
-            data[p + 1] = (data[p + 1] + sg) >> 1;
-            data[p + 2] = (data[p + 2] + sb) >> 1;
+        } else if (l >= 10) {
+          // Escalones directos: 65 % (cavidad 15-19), 50 % (segunda capa), 30 % (cavidad 10-14), 10 % (tercera capa)
+          const keep = l / 100;
+          const inv = 1 - keep;
+          const addR = sr * inv + (warm ? 10 * keep : 0);
+          const addG = sg * inv + (warm ? 4 * keep : 0);
+          const addB = sb * inv - (warm ? 2 * keep : 0);
+          for (let gy = y0; gy <= y1; gy++) {
+            const row = gy * W;
+            for (let gx = x0; gx <= x1; gx++) {
+              const p = (row + gx) * 4;
+              data[p] = clampByte(data[p] * keep + addR);
+              data[p + 1] = clampByte(data[p + 1] * keep + addG);
+              data[p + 2] = clampByte(data[p + 2] * keep + addB);
+            }
           }
-        }
-      } else {
-        for (let gy = y0; gy <= y1; gy++) {
-          const ly = gy - tile.ty;
-          const row = gy * W;
-          for (let gx = x0; gx <= x1; gx++) {
-            const lx = gx - tile.tx;
-            const bevel = ly === 0 || lx === 0 ? 3 : ly === TILE_SIZE - 1 || lx === TILE_SIZE - 1 ? -3 : 0;
-            const p = (row + gx) * 4;
-            data[p] = sr + bevel;
-            data[p + 1] = sg + bevel;
-            data[p + 2] = sb + bevel;
+        } else if (isTerrain) {
+          // Interior profundo de roca: oscuridad con bisel sutil
+          for (let gy = y0; gy <= y1; gy++) {
+            const ly = gy - ty;
+            const row = gy * W;
+            for (let gx = x0; gx <= x1; gx++) {
+              const lx = gx - tx;
+              const bevel = ly === 0 || lx === 0 ? 3 : ly === TILE_SIZE - 1 || lx === TILE_SIZE - 1 ? -3 : 0;
+              const p = (row + gx) * 4;
+              data[p] = clampByte(sr + bevel);
+              data[p + 1] = clampByte(sg + bevel);
+              data[p + 2] = clampByte(sb + bevel);
+            }
+          }
+        } else {
+          // Cuadrante de aire o partículas atrapadas en bolsillo oscuro (<10)
+          for (let gy = y0; gy <= y1; gy++) {
+            const row = gy * W;
+            for (let gx = x0; gx <= x1; gx++) {
+              const p = (row + gx) * 4;
+              data[p] = sr;
+              data[p + 1] = sg;
+              data[p + 2] = sb;
+            }
           }
         }
       }
@@ -4131,20 +4277,6 @@ export class SandEngine {
     if (!tile) {
       if (allowMoveToEmpty) this.setSlimeTarget(gx, gy, false);
       return;
-    }
-
-    if (!tile.isPlant) {
-      this.ensureTerrainLightGrid();
-      const cols = this.terrainLightCols;
-      const rows = this.terrainLightRows;
-      const tc = left / TILE_SIZE;
-      const tr = (top - this.terrainLightPhaseY) / TILE_SIZE + 1;
-      const isLit = tc >= 0 && tc < cols && tr >= 0 && tr < rows && this.terrainDepthBuf[tr * cols + tc] === 0;
-
-      if (!isLit) {
-        if (allowMoveToEmpty) this.setSlimeTarget(gx, gy, false);
-        return;
-      }
     }
 
     const mx = left + TILE_SIZE * 0.5;
@@ -5214,12 +5346,12 @@ export class SandEngine {
     }
 
     // 2. Si lleva partículas absorbidas con la mano, mostrarlas dentro del slime con ligero tinte azul
-    // Los objetos atrapados no se dibujan a tamaño real: cada uno son unas barritas de su color
+    // Los objetos atrapados no se dibujan a tamaño real: cada uno se muestra como 1 barrita de su color
     const bars: RigidObject[] = [];
     if (this.slimeActive) {
       for (const hr of this.heldRigids) {
         const obj = this.rigidObjects.find((o) => o.id === hr.id);
-        if (obj) bars.push(obj, obj, obj);
+        if (obj) bars.push(obj);
       }
     }
     if (heldCount > 0 || bars.length > 0) {
@@ -6534,15 +6666,14 @@ export class SandEngine {
     return { left, top };
   }
 
-  placeForge(rawX: number, rawY: number, dir: HopperDirection, shape: ForgeShape, metal: ForgeMetal): boolean {
+  placeForge(rawX: number, rawY: number, dir: HopperDirection, metal: ForgeMetal): boolean {
     const { left, top } = this.forgeOrigin(rawX, rawY);
     const key = `${left},${top}`;
     const tiles = [0, TILE_SIZE].flatMap((dx) => [0, -TILE_SIZE].map((dy) => [left + dx, top + dy] as const));
     if (tiles.some(([x, y]) => this.isProtectedBorderTile(x, y))) return false;
     if (tiles.some(([x, y]) => this.hasLooseParticlesInTile(x, y))) return false;
-    const { w, h } = FORGE_SHAPES[shape];
     const same = this.forges.get(key);
-    const kept = same && same.metal === metal ? Math.min(same.count, w * h) : 0;
+    const kept = same && same.metal === metal ? Math.min(same.count, INGOT_AREA) : 0;
     const old = new Set(tiles.map(([x, y]) => this.forgeAt(x, y)).filter((f): f is Forge => f !== null));
     for (const f of old) this.detachForge(f);
     for (const [x, y] of tiles) {
@@ -6551,7 +6682,7 @@ export class SandEngine {
       this.lasers.delete(`${x},${y}`);
       this.bombs.delete(`${x},${y}`);
     }
-    const forge: Forge = { tx: left, ty: top, dir, shape, metal, count: kept, wait: 0, busy: false };
+    const forge: Forge = { tx: left, ty: top, dir, metal, count: kept, wait: 0, busy: false };
     this.forges.set(key, forge);
     this.fillForge(forge, WALL);
     for (const f of old) this.spillForge(f, f === same ? f.count - kept : f.count);
@@ -7133,13 +7264,42 @@ export class SandEngine {
     return out;
   }
 
-  hasBufferBlockOverlap(left: number, top: number): boolean {
+  hasBufferBlockOverlap(
+    left: number,
+    top: number,
+    ignoreBlock?: { tx: number; ty: number } | null
+  ): boolean {
     const tiles = this.bufferTilesFor(left, top);
     if (tiles.some(([x, y]) => x < 0 || x + TILE_SIZE > this.width || y < 0 || y + TILE_SIZE > this.height)) {
       return true;
     }
     if (tiles.some(([x, y]) => this.isProtectedBorderTile(x, y))) return true;
-    return tiles.some(([x, y]) => this.buffers.has(`${x},${y}`));
+    return tiles.some(([x, y]) => {
+      if (!this.buffers.has(`${x},${y}`)) return false;
+      if (
+        ignoreBlock &&
+        x >= ignoreBlock.tx &&
+        x < ignoreBlock.tx + BUFFER_SIZE &&
+        y >= ignoreBlock.ty &&
+        y < ignoreBlock.ty + BUFFER_SIZE
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  getBufferBlockAt(rawX: number, rawY: number): { tx: number; ty: number } | null {
+    for (const b of this.bufferBlocks.values()) {
+      if (rawX >= b.tx && rawX < b.tx + BUFFER_SIZE && rawY >= b.ty && rawY < b.ty + BUFFER_SIZE) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  getBufferBlockByOrigin(left: number, top: number): { tx: number; ty: number } | null {
+    return this.bufferBlocks.get(`${left},${top}`) ?? null;
   }
 
   placeBufferBlock(rawX: number, rawY: number): { tx: number; ty: number } | null {
@@ -7156,6 +7316,33 @@ export class SandEngine {
     return block;
   }
 
+  moveBufferBlock(fromTx: number, fromTy: number, rawX: number, rawY: number): { tx: number; ty: number } | null {
+    const oldKey = `${fromTx},${fromTy}`;
+    const existing = this.bufferBlocks.get(oldKey);
+    if (!existing) return null;
+    const { left, top } = this.bufferOrigin(rawX, rawY);
+    if (left === fromTx && top === fromTy) return existing;
+    if (this.hasBufferBlockOverlap(left, top, existing)) return null;
+    this.bufferBlocks.delete(oldKey);
+    for (const [x, y] of this.bufferTilesFor(fromTx, fromTy)) {
+      this.buffers.delete(`${x},${y}`);
+    }
+    for (const [x, y] of this.bufferTilesFor(left, top)) {
+      this.buffers.set(`${x},${y}`, { tx: x, ty: y });
+    }
+    const next = { tx: left, ty: top };
+    this.bufferBlocks.set(`${left},${top}`, next);
+    this.bufferVersion += 1;
+    return next;
+  }
+
+  removeBufferBlock(tx: number, ty: number): boolean {
+    const block = this.bufferBlocks.get(`${tx},${ty}`);
+    if (!block) return false;
+    this.detachBufferBlock(block);
+    return true;
+  }
+
   private detachBufferBlock(b: { tx: number; ty: number }): void {
     this.bufferBlocks.delete(`${b.tx},${b.ty}`);
     for (const [x, y] of this.bufferTilesFor(b.tx, b.ty)) {
@@ -7166,6 +7353,81 @@ export class SandEngine {
 
   getBufferBlocks(): ReadonlyArray<{ tx: number; ty: number }> {
     return Array.from(this.bufferBlocks.values());
+  }
+
+  /** Devuelve los iconos y partículas pendientes a mostrar sobre buffers adyacentes a cofres cerrados */
+  getLockedChestBufferOverlays(): LockedChestBufferOverlay[] {
+    if (this.chests.size === 0 || this.buffers.size === 0) return [];
+    const overlays: LockedChestBufferOverlay[] = [];
+    let sharedTiles: Array<{ tx: number; ty: number }> | null = null;
+    for (const [key, chest] of this.chests) {
+      if (!chest.locked || !chest.unlockMat || !chest.unlockCount || chest.unlockCount <= 0) continue;
+      if (this.chestUnlockEffects.some((e) => e.chestKey === key)) continue;
+      const connected = this.findConnectedBufferTilesToChest(chest);
+      if (connected.length === 0) continue;
+      const targetMat = FILTER_ELEMENT_MAT_MAP[chest.unlockMat];
+      if (targetMat === undefined) continue;
+      if (!sharedTiles) sharedTiles = Array.from(this.buffers.values());
+      const currentCount = this.countMatInBufferTiles(sharedTiles, targetMat).length;
+      const pending = Math.max(0, chest.unlockCount - currentCount);
+
+      const adjacentCoords: Array<readonly [number, number]> = [
+        [chest.tx - TILE_SIZE, chest.ty - TILE_SIZE],
+        [chest.tx - TILE_SIZE, chest.ty],
+        [chest.tx + CHEST_SIZE, chest.ty - TILE_SIZE],
+        [chest.tx + CHEST_SIZE, chest.ty],
+        [chest.tx, chest.ty - TILE_SIZE * 2],
+        [chest.tx + TILE_SIZE, chest.ty - TILE_SIZE * 2],
+        [chest.tx, chest.ty + TILE_SIZE],
+        [chest.tx + TILE_SIZE, chest.ty + TILE_SIZE],
+      ];
+
+      const matchedBlocks = new Map<string, { tx: number; ty: number }>();
+      for (const b of this.bufferBlocks.values()) {
+        const touches = adjacentCoords.some(
+          ([ax, ay]) => ax >= b.tx && ax < b.tx + BUFFER_SIZE && ay >= b.ty && ay < b.ty + BUFFER_SIZE
+        );
+        if (touches) {
+          matchedBlocks.set(`${b.tx},${b.ty}`, b);
+        }
+      }
+
+      if (matchedBlocks.size > 0) {
+        for (const b of matchedBlocks.values()) {
+          overlays.push({
+            tx: b.tx,
+            ty: b.ty,
+            size: BUFFER_SIZE,
+            element: chest.unlockMat,
+            pending,
+            total: chest.unlockCount,
+          });
+        }
+      } else {
+        // Fallback para buffers legacy compuestos por tiles individuales de 5×5
+        let minX = connected[0].tx;
+        let minY = connected[0].ty;
+        let maxX = connected[0].tx + TILE_SIZE;
+        let maxY = connected[0].ty + TILE_SIZE;
+        for (let i = 1; i < connected.length; i++) {
+          const t = connected[i];
+          if (t.tx < minX) minX = t.tx;
+          if (t.ty < minY) minY = t.ty;
+          if (t.tx + TILE_SIZE > maxX) maxX = t.tx + TILE_SIZE;
+          if (t.ty + TILE_SIZE > maxY) maxY = t.ty + TILE_SIZE;
+        }
+        const side = Math.min(BUFFER_SIZE, Math.max(maxX - minX, maxY - minY));
+        overlays.push({
+          tx: (minX + maxX - side) * 0.5,
+          ty: (minY + maxY - side) * 0.5,
+          size: side,
+          element: chest.unlockMat,
+          pending,
+          total: chest.unlockCount,
+        });
+      }
+    }
+    return overlays;
   }
 
   placeBufferTile(rawX: number, rawY: number): boolean {
@@ -7430,13 +7692,14 @@ export class SandEngine {
   /** Una partícula por segundo entra por cualquier píxel de la cara opuesta a la flecha */
   private stepForges(): void {
     for (const f of this.forges.values()) {
-      const { w, h } = FORGE_SHAPES[f.shape];
+      const w = INGOT_WIDTH;
+      const h = INGOT_HEIGHT;
       const [dx, dy] = FORGE_VEC[f.dir];
       const cx = f.tx + TILE_SIZE;
       const cy = f.ty;
       if (f.wait > 0) f.wait--;
 
-      if (f.count < w * h) {
+      if (f.count < INGOT_AREA) {
         if (f.wait > 0) continue;
         const sources: number[] = [];
         for (let side = -TILE_SIZE; side < TILE_SIZE; side++) {
@@ -7518,14 +7781,31 @@ export class SandEngine {
     return out;
   }
 
+  getVortexByOrigin(left: number, top: number): VortexTile | null {
+    return this.vortices.get(`${left},${top}`) ?? null;
+  }
+
+  hasVortexOverlap(left: number, top: number, ignoreVortex?: VortexTile | null): boolean {
+    const tiles = this.vortexTilesFor(left, top);
+    if (tiles.some(([x, y]) => x < 0 || x + TILE_SIZE > this.width || y < 0 || y + TILE_SIZE > this.height)) {
+      return true;
+    }
+    if (tiles.some(([x, y]) => this.isProtectedBorderTile(x, y))) return true;
+    return tiles.some(([x, y]) => {
+      const hit = this.vortexAt(x, y);
+      if (!hit) return false;
+      if (ignoreVortex && hit.tx === ignoreVortex.tx && hit.ty === ignoreVortex.ty) return false;
+      return true;
+    });
+  }
+
   placeVortex(rawX: number, rawY: number, existingId?: string): VortexTile | null {
     const { left, top } = this.vortexOrigin(rawX, rawY);
+    if (this.hasVortexOverlap(left, top)) return null;
     const tiles = this.vortexTilesFor(left, top);
-    if (tiles.some(([x, y]) => this.isProtectedBorderTile(x, y))) return null;
     const key = `${left},${top}`;
     const existing = this.vortices.get(key);
     if (existing) return existing;
-    if (tiles.some(([x, y]) => this.vortexAt(x, y) !== null)) return null;
 
     for (const [x, y] of tiles) {
       this.eraseTileAt(x, y);
@@ -7541,6 +7821,33 @@ export class SandEngine {
     this.vortices.set(key, vortex);
     this.vortexVisuals.set(key, { pulses: [], orbits: [], bursts: [], coreFlash: 0 });
     return vortex;
+  }
+
+  moveVortex(fromTx: number, fromTy: number, rawX: number, rawY: number): VortexTile | null {
+    const oldKey = `${fromTx},${fromTy}`;
+    const existing = this.vortices.get(oldKey);
+    if (!existing) return null;
+    const { left, top } = this.vortexOrigin(rawX, rawY);
+    if (left === fromTx && top === fromTy) return existing;
+    if (this.hasVortexOverlap(left, top, existing)) return null;
+
+    const tiles = this.vortexTilesFor(left, top);
+    for (const [x, y] of tiles) {
+      this.eraseTileAt(x, y);
+      if (this.terrain.delete(`${x},${y}`)) this.terrainVersion += 1;
+      this.lasers.delete(`${x},${y}`);
+      this.bombs.delete(`${x},${y}`);
+    }
+
+    const oldVis = this.vortexVisuals.get(oldKey);
+    this.vortices.delete(oldKey);
+    this.vortexVisuals.delete(oldKey);
+    existing.tx = left;
+    existing.ty = top;
+    const newKey = `${left},${top}`;
+    this.vortices.set(newKey, existing);
+    this.vortexVisuals.set(newKey, oldVis ?? { pulses: [], orbits: [], bursts: [], coreFlash: 0 });
+    return existing;
   }
 
   private detachVortex(v: VortexTile, notifySaved = true): void {
@@ -7606,6 +7913,10 @@ export class SandEngine {
     return { ...this.vortexInventory };
   }
 
+  hasVortexInventory(tool: ToolMode): boolean {
+    return (this.vortexInventory[tool] ?? 0) > 0;
+  }
+
   consumeVortexInventory(tool: ToolMode, amount = 1): void {
     if (amount <= 0) return;
     const cur = this.vortexInventory[tool] ?? 0;
@@ -7647,7 +7958,7 @@ export class SandEngine {
       };
     }
     for (const item of recipe.cost) {
-      const k: VortexLedgerKey = `${item.metal}_${item.shape}`;
+      const k: VortexLedgerKey = item.metal;
       if ((this.vortexLedger[k] ?? 0) < item.count) {
         return {
           ok: false,
@@ -7658,7 +7969,7 @@ export class SandEngine {
       }
     }
     for (const item of recipe.cost) {
-      const k: VortexLedgerKey = `${item.metal}_${item.shape}`;
+      const k: VortexLedgerKey = item.metal;
       const next = (this.vortexLedger[k] ?? 0) - item.count;
       if (next > 0) this.vortexLedger[k] = next;
       else delete this.vortexLedger[k];
@@ -7772,7 +8083,7 @@ export class SandEngine {
       // 2. Absorción magnética de lingotes válidos dentro del área 30×30
       for (let k = this.rigidObjects.length - 1; k >= 0; k--) {
         const obj = this.rigidObjects[k];
-        if (!obj.ingotMetal || !obj.ingotShape) continue;
+        if (!obj.ingotMetal || !obj.isIngot) continue;
         if (obj.x < minX || obj.x > maxX + 1 || obj.y < minY || obj.y > maxY + 1) continue;
         // Si el usuario lo está sosteniendo con la mano, no se lo quitamos hasta que lo suelte
         if (obj.held) continue;
@@ -7784,7 +8095,7 @@ export class SandEngine {
         const dist = Math.hypot(dx, dy);
 
         if (dist < 3.4) {
-          const ledgerKey: VortexLedgerKey = `${obj.ingotMetal}_${obj.ingotShape}`;
+          const ledgerKey: VortexLedgerKey = obj.ingotMetal;
           this.vortexLedger[ledgerKey] = (this.vortexLedger[ledgerKey] ?? 0) + 1;
           const rgb = FILTER_SIEVE_COLOR[FORGE_METALS[obj.ingotMetal].solid];
           const entryAngle = Math.atan2(obj.y - cy, obj.x - cx);
@@ -8007,7 +8318,6 @@ export class SandEngine {
         tx: forge.tx,
         ty: forge.ty,
         dir: forge.dir,
-        shape: forge.shape,
         metal: forge.metal,
         count: forge.count,
         isOrigin: forge.tx === left && forge.ty === top,
@@ -9088,9 +9398,9 @@ export class SandEngine {
     }
     if (snap.kind === 'forge') {
       if (!snap.isOrigin) return;
-      if (this.placeForge(snap.tx, snap.ty, snap.dir, snap.shape, snap.metal)) {
+      if (this.placeForge(snap.tx, snap.ty, snap.dir, snap.metal)) {
         const f = this.forges.get(`${snap.tx},${snap.ty}`);
-        if (f) f.count = Math.min(snap.count, FORGE_SHAPES[snap.shape].w * FORGE_SHAPES[snap.shape].h);
+        if (f) f.count = Math.min(snap.count, INGOT_AREA);
       }
       return;
     }
@@ -9260,7 +9570,7 @@ export class SandEngine {
           // Los objetos de varios cuadrantes se describen en el inferior izquierdo
           fixed =
             forge.tx === left && forge.ty === top
-              ? { kind: 'forge', dir: forge.dir, shape: forge.shape, mat: FORGE_METALS[forge.metal].molten, count: forge.count }
+              ? { kind: 'forge', dir: forge.dir, mat: FORGE_METALS[forge.metal].molten, count: forge.count }
               : { kind: 'occupied' };
         } else if (laser) {
           fixed = {
@@ -9503,9 +9813,9 @@ export class SandEngine {
         this.placeHoleTile(left, top, f.mat);
       } else if (f.kind === 'forge') {
         const metal = (Object.keys(FORGE_METALS) as ForgeMetal[]).find((m) => FORGE_METALS[m].molten === f.mat);
-        if (metal && this.placeForge(left, top, f.dir, f.shape, metal)) {
+        if (metal && this.placeForge(left, top, f.dir, metal)) {
           const forge = this.forges.get(`${left},${top}`);
-          if (forge) forge.count = Math.min(f.count, FORGE_SHAPES[f.shape].w * FORGE_SHAPES[f.shape].h);
+          if (forge) forge.count = Math.min(f.count, INGOT_AREA);
         }
       } else if (f.kind === 'portal') {
         let pair = portalGroups.get(f.pairId);
@@ -14871,11 +15181,8 @@ export class SandEngine {
     const x = Math.max(w * 0.5, Math.min(this.width - w * 0.5, cx + 0.5));
     const y = Math.max(h * 0.5, Math.min(this.height - h * 0.5, cy + 0.5));
     const [r, g, b] = FILTER_SIEVE_COLOR[FORGE_METALS[metal].solid];
-    // Solo las medidas de la forja cuentan como lingote (también giradas)
-    const ingotShape = (Object.keys(FORGE_SHAPES) as ForgeShape[]).find((id) => {
-      const s = FORGE_SHAPES[id];
-      return (s.w === w && s.h === h) || (s.w === h && s.h === w);
-    });
+    // Solo la medida única de lingote (3×5, también girada) cuenta como lingote
+    const isIngot = (w === INGOT_WIDTH && h === INGOT_HEIGHT) || (w === INGOT_HEIGHT && h === INGOT_WIDTH);
     const obj: RigidObject = {
       id: this.nextRigidId++,
       x,
@@ -14893,7 +15200,7 @@ export class SandEngine {
       sleeping: false,
       sleepTimer: 0,
       ingotMetal: metal,
-      ingotShape,
+      isIngot,
     };
     this.rigidObjects.push(obj);
     // Despertar objetos cercanos y separar el nuevo cuerpo si se creó encima de otro
@@ -17739,7 +18046,8 @@ export class SandEngine {
     }
 
     for (const f of this.forges.values()) {
-      const { w, h } = FORGE_SHAPES[f.shape];
+      const w = INGOT_WIDTH;
+      const h = INGOT_HEIGHT;
       const [dx, dy] = FORGE_VEC[f.dir];
       const metal = FILTER_SIEVE_COLOR[FORGE_METALS[f.metal].solid];
       const paint = (lx: number, ly: number, c: readonly number[]) => {
@@ -18103,12 +18411,107 @@ export class SandEngine {
         data[p + 3] = 255;
       }
     }
+    this.renderWalls();
     this.renderTerrainLighting();
     this.renderTerrainEffects();
     this.renderPlants();
     this.renderGates();
     this.renderLasers();
     this.renderBombs();
+  }
+
+  /**
+   * Dibuja muros planos agrupados (colindantes de 4 vías) con acabado liso azul-pizarra
+   * para distinguirlos claramente de los bloques de terreno, conservando 1 px oscuro
+   * hacia adentro en las orillas al final de cada bloque como regla de altura/ancho.
+   */
+  private renderWalls(): void {
+    if (this.wallTiles.size === 0) return;
+    const data = this.pixels;
+    const W = this.width;
+    const H = this.height;
+    const isPlainWall = (k: string): boolean =>
+      this.wallTiles.has(k) && !this.terrain.has(k) && !this.lasers.has(k) && !this.bombs.has(k);
+
+    for (const key of this.wallTiles) {
+      if (this.terrain.has(key) || this.lasers.has(key) || this.bombs.has(key)) continue;
+      const comma = key.indexOf(',');
+      if (comma < 0) continue;
+      const tx = Number(key.slice(0, comma));
+      const ty = Number(key.slice(comma + 1));
+
+      const nUp = isPlainWall(`${tx},${ty - TILE_SIZE}`);
+      const nDown = isPlainWall(`${tx},${ty + TILE_SIZE}`);
+      const nLeft = isPlainWall(`${tx - TILE_SIZE},${ty}`);
+      const nRight = isPlainWall(`${tx + TILE_SIZE},${ty}`);
+      const nUL = isPlainWall(`${tx - TILE_SIZE},${ty - TILE_SIZE}`);
+      const nUR = isPlainWall(`${tx + TILE_SIZE},${ty - TILE_SIZE}`);
+      const nDL = isPlainWall(`${tx - TILE_SIZE},${ty + TILE_SIZE}`);
+      const nDR = isPlainWall(`${tx + TILE_SIZE},${ty + TILE_SIZE}`);
+
+      const yEnd = Math.min(H, ty + TILE_SIZE);
+      const xEnd = Math.min(W, tx + TILE_SIZE);
+      for (let gy = Math.max(0, ty); gy < yEnd; gy++) {
+        const ly = gy - ty;
+        const isOuterTop = ly === 0 && !nUp;
+        const isOuterBottom = ly === TILE_SIZE - 1 && !nDown;
+        const rowBase = gy * W;
+        for (let gx = Math.max(0, tx); gx < xEnd; gx++) {
+          const lx = gx - tx;
+          const idx = rowBase + gx;
+          if (this.mat[idx] !== WALL) continue;
+          const isOuterLeft = lx === 0 && !nLeft;
+          const isOuterRight = lx === TILE_SIZE - 1 && !nRight;
+          const isInnerCorner =
+            (lx === 0 && ly === 0 && nUp && nLeft && !nUL) ||
+            (lx === TILE_SIZE - 1 && ly === 0 && nUp && nRight && !nUR) ||
+            (lx === 0 && ly === TILE_SIZE - 1 && nDown && nLeft && !nDL) ||
+            (lx === TILE_SIZE - 1 && ly === TILE_SIZE - 1 && nDown && nRight && !nDR);
+
+          // Marca oscura de 1 px hacia adentro en las orillas al final de cada bloque (regla visual)
+          const isRulerTickY =
+            nDown &&
+            ly === TILE_SIZE - 1 &&
+            ((!nLeft && lx === 1) || (!nRight && lx === TILE_SIZE - 2));
+          const isRulerTickX =
+            nRight &&
+            lx === TILE_SIZE - 1 &&
+            ((!nUp && ly === 1) || (!nDown && ly === TILE_SIZE - 2));
+
+          const p = idx * 4;
+          if (isOuterTop || isOuterLeft) {
+            // Esquina inferior-izquierda y superior-derecha suavizadas para el bisel
+            const shade = isOuterBottom || isOuterRight ? -20 : 0;
+            data[p] = clampByte(112 + shade);
+            data[p + 1] = clampByte(123 + shade);
+            data[p + 2] = clampByte(140 + shade);
+            data[p + 3] = 255;
+          } else if (isOuterBottom || isOuterRight) {
+            data[p] = 42;
+            data[p + 1] = 48;
+            data[p + 2] = 59;
+            data[p + 3] = 255;
+          } else if (isInnerCorner) {
+            data[p] = 42;
+            data[p + 1] = 48;
+            data[p + 2] = 59;
+            data[p + 3] = 255;
+          } else if (isRulerTickY || isRulerTickX) {
+            data[p] = 50;
+            data[p + 1] = 56;
+            data[p + 2] = 67;
+            data[p + 3] = 255;
+          } else {
+            // Superficie plana acero-pizarra con microvariación sutil para distinguirse del terreno rocoso
+            const grain = ((gx + gy) & 1) === 0 ? 2 : -2;
+            data[p] = 68 + grain;
+            data[p + 1] = 76 + grain;
+            data[p + 2] = 89 + grain;
+            data[p + 3] = 255;
+          }
+        }
+      }
+    }
   }
 
   private renderPlants(): void {

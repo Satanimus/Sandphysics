@@ -46,7 +46,6 @@ import {
   type VortexPopupInfo,
   type FilterElement,
   type HopperDirection,
-  type ForgeShape,
   type ForgeMetal,
   type HoverInfo,
   type EraseTarget,
@@ -57,7 +56,10 @@ import {
   type SimStats,
   type ToolMode,
   FORGE_METAL_META,
+  INGOT_PIXEL_ART,
+  INGOT_PIXEL_PALETTE,
 } from './types';
+import { getElementSpriteCanvas } from './elementSprites';
 
 interface SandCanvasProps {
   gridWidth: number;
@@ -70,7 +72,6 @@ interface SandCanvasProps {
   hopperMode: HopperMode;
   reducerWidth: ReducerWidth;
   reducerOrientation: ReducerOrientation;
-  forgeShape: ForgeShape;
   forgeMetal: ForgeMetal;
   eraseTargets: EraseTarget[];
   creativeMode?: boolean;
@@ -439,12 +440,46 @@ function snapshotToPickedConfig(snap: FixedTileSnapshot): PickedBlockConfig | nu
     return { tool: 'emitter', element: snap.mat === null ? null : matToFilterElement(snap.mat) };
   }
   if (snap.kind === 'portal') return { tool: 'portal' };
-  if (snap.kind === 'forge') return { tool: 'forge', shape: snap.shape, metal: snap.metal, dir: snap.dir };
+  if (snap.kind === 'forge') return { tool: 'forge', metal: snap.metal, dir: snap.dir };
   if (snap.kind === 'sign') return { tool: 'sign' };
   if (snap.kind === 'gate') return { tool: 'gate', open: snap.open };
   if (snap.kind === 'reducer') return { tool: 'reducer', width: snap.width, orient: snap.orient };
   if (snap.kind === 'plant') return { tool: 'plant' };
   return null;
+}
+
+let cachedIngotSprites: Record<ForgeMetal, HTMLCanvasElement> | null = null;
+
+function createIngotSprite(metal: ForgeMetal): HTMLCanvasElement {
+  const h = INGOT_PIXEL_ART.length;
+  const w = INGOT_PIXEL_ART[0].length;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const pal = INGOT_PIXEL_PALETTE[metal];
+  for (let y = 0; y < h; y++) {
+    const row = INGOT_PIXEL_ART[y];
+    for (let x = 0; x < w; x++) {
+      const ch = row[x];
+      if (ch === '.') continue;
+      ctx.fillStyle = pal[ch];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  return canvas;
+}
+
+function getIngotSprites(): Record<ForgeMetal, HTMLCanvasElement> {
+  if (!cachedIngotSprites) {
+    cachedIngotSprites = {
+      gold: createIngotSprite('gold'),
+      copper: createIngotSprite('copper'),
+      iron: createIngotSprite('iron'),
+      quartz: createIngotSprite('quartz'),
+    };
+  }
+  return cachedIngotSprites;
 }
 
 const FILTER_PREVIEW_COLOR: Record<FilterElement, string> = {
@@ -475,6 +510,150 @@ const FILTER_PREVIEW_COLOR: Record<FilterElement, string> = {
   acid: 'rgba(176, 222, 44, 0.3)',
   gas: 'rgba(206, 214, 96, 0.22)',
 };
+
+const FILTER_ICON_COLOR: Record<FilterElement, string> = {
+  sand: '#f5cc47',
+  water: '#4fb0f0',
+  snow: '#e8f4ff',
+  lava: '#ff7a2f',
+  steam: '#c9dfef',
+  oil: '#a96ae8',
+  mix: '#f27ef8',
+  leaves: '#72c95a',
+  coal: '#9e9486',
+  rock: '#b69c84',
+  gold: '#f5d04c',
+  quartz: '#efe8fa',
+  iron: '#b4c0cf',
+  copper: '#e49658',
+  obsidian: '#9b4454',
+  compost: '#4ea344',
+  fertilizer: '#9c7046',
+  dry_fertilizer: '#cbb08a',
+  molten_gold: '#ffe066',
+  molten_quartz: '#f9c2d6',
+  molten_iron: '#e06e3a',
+  molten_copper: '#ffcb8c',
+  molten_obsidian: '#e24c44',
+  mud: '#a8744a',
+  acid: '#c4ee3a',
+  gas: '#dce368',
+};
+
+const LIQUID_ELEMENT_SET = new Set<FilterElement>([
+  'water',
+  'oil',
+  'lava',
+  'molten_gold',
+  'molten_quartz',
+  'molten_iron',
+  'molten_copper',
+  'molten_obsidian',
+  'acid',
+  'mud',
+]);
+const GAS_ELEMENT_SET = new Set<FilterElement>(['steam', 'gas']);
+
+function drawBufferElementIcon(
+  ctx: CanvasRenderingContext2D,
+  element: FilterElement,
+  cx: number,
+  cy: number,
+  size: number
+): void {
+  const sprite = getElementSpriteCanvas(element);
+  if (sprite) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const scale = size / Math.max(sprite.width, sprite.height);
+    const dw = sprite.width * scale;
+    const dh = sprite.height * scale;
+    ctx.drawImage(sprite, cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+    ctx.restore();
+    return;
+  }
+  const color = FILTER_ICON_COLOR[element];
+  const r = size * 0.5;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  const outlineW = Math.max(1.2, size * 0.14);
+
+  if (GAS_ELEMENT_SET.has(element)) {
+    // Nube compacta para gases
+    const s = size / 16;
+    ctx.beginPath();
+    ctx.moveTo(-4.8 * s, 3.6 * s);
+    ctx.lineTo(4.8 * s, 3.6 * s);
+    ctx.bezierCurveTo(7.2 * s, 3.6 * s, 7.2 * s, -0.4 * s, 4.4 * s, -0.6 * s);
+    ctx.bezierCurveTo(4.2 * s, -4.4 * s, -0.6 * s, -5.2 * s, -2.2 * s, -2.4 * s);
+    ctx.bezierCurveTo(-4.2 * s, -3.2 * s, -6.2 * s, -1.2 * s, -5.6 * s, 0.8 * s);
+    ctx.bezierCurveTo(-7.2 * s, 1.2 * s, -6.8 * s, 3.6 * s, -4.8 * s, 3.6 * s);
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(14, 13, 11, 0.9)';
+    ctx.lineWidth = outlineW;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+  } else if (LIQUID_ELEMENT_SET.has(element)) {
+    // Gota para líquidos
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.92);
+    ctx.bezierCurveTo(r * 0.72, -r * 0.08, r * 0.86, r * 0.34, r * 0.56, r * 0.72);
+    ctx.arc(0, r * 0.32, r * 0.62, 0.45, Math.PI - 0.45, false);
+    ctx.bezierCurveTo(-r * 0.86, r * 0.34, -r * 0.72, -r * 0.08, 0, -r * 0.92);
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(14, 13, 11, 0.9)';
+    ctx.lineWidth = outlineW;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.2, r * 0.14, r * 0.12, r * 0.24, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (element === 'leaves') {
+    // Hoja para hojas
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.78, r * 0.68);
+    ctx.quadraticCurveTo(-r * 0.72, -r * 0.62, r * 0.78, -r * 0.72);
+    ctx.quadraticCurveTo(r * 0.66, r * 0.62, -r * 0.78, r * 0.68);
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(14, 13, 11, 0.9)';
+    ctx.lineWidth = outlineW;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(20, 52, 18, 0.75)';
+    ctx.lineWidth = Math.max(0.8, size * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.52, r * 0.46);
+    ctx.lineTo(r * 0.42, -r * 0.38);
+    ctx.stroke();
+  } else {
+    // Pirámide de granos para sólidos
+    const g = Math.max(1.5, size * 0.2);
+    const gap = g * 0.28;
+    const step = g + gap;
+    const rows = [
+      [0],
+      [-0.5, 0.5],
+      [-1, 0, 1],
+    ];
+    for (let ry = 0; ry < rows.length; ry++) {
+      const py = (ry - 1) * step - g * 0.5;
+      for (const ox of rows[ry]) {
+        const px = ox * step - g * 0.5;
+        ctx.fillStyle = 'rgba(14, 13, 11, 0.88)';
+        ctx.fillRect(px - 0.8, py - 0.8, g + 1.6, g + 1.6);
+        ctx.fillStyle = color;
+        ctx.fillRect(px, py, g, g);
+      }
+    }
+  }
+  ctx.restore();
+}
 
 const TOUCH_HOLD_DELAY_MS = 250;
 const MIN_TWO_FINGER_DIST_PX = 24;
@@ -579,7 +758,6 @@ function snapshotsEqual(a: FixedTileSnapshot, b: FixedTileSnapshot): boolean {
   if (a.kind === 'forge' && b.kind === 'forge') {
     return (
       a.dir === b.dir &&
-      a.shape === b.shape &&
       a.metal === b.metal &&
       a.count === b.count &&
       a.isOrigin === b.isOrigin
@@ -728,7 +906,6 @@ export function SandCanvas({
   hopperMode,
   reducerWidth,
   reducerOrientation,
-  forgeShape,
   forgeMetal,
   eraseTargets,
   creativeMode = true,
@@ -826,6 +1003,36 @@ export function SandCanvas({
   const laserDragRef = useRef<{ pointerId: number; key: string; startX: number; startY: number; moved: boolean; created: boolean } | null>(null);
   const signPressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; tx: number; ty: number; text: string; fontSize: number; isTouch: boolean } | null>(null);
   const signDragRef = useRef<{ pointerId: number; startLeft: number; startTop: number; curLeft: number; curTop: number } | null>(null);
+  const bufferDragRef = useRef<{
+    pointerId: number;
+    mode: 'place' | 'move' | 'delete';
+    sourceTx: number;
+    sourceTy: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    curLeft: number;
+    curTop: number;
+    deleteTarget: { tx: number; ty: number } | null;
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    isTouch: boolean;
+  } | null>(null);
+  const vortexDragRef = useRef<{
+    pointerId: number;
+    mode: 'place' | 'move' | 'delete';
+    sourceTx: number;
+    sourceTy: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    curLeft: number;
+    curTop: number;
+    deleteTarget: VortexTile | null;
+    moved: boolean;
+    startClientX: number;
+    startClientY: number;
+    isTouch: boolean;
+  } | null>(null);
   const gatePressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; key: string; tx: number; ty: number; isTouch: boolean } | null>(null);
   const reducerPressRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; key: string; tx: number; ty: number; isTouch: boolean } | null>(null);
   const eraseStrokeSkipSignsRef = useRef(new WeakMap<UndoAction, Set<string>>());
@@ -857,7 +1064,6 @@ export function SandCanvas({
     hopperMode,
     reducerWidth,
     reducerOrientation,
-    forgeShape,
     forgeMetal,
     eraseTargets,
     creativeMode,
@@ -904,7 +1110,6 @@ export function SandCanvas({
     hopperMode,
     reducerWidth,
     reducerOrientation,
-    forgeShape,
     forgeMetal,
     eraseTargets,
     creativeMode,
@@ -1150,6 +1355,12 @@ export function SandCanvas({
       signPressRef.current = null;
       signDragRef.current = null;
     }
+    if (tool !== 'buffer') {
+      bufferDragRef.current = null;
+    }
+    if (tool !== 'vortex') {
+      vortexDragRef.current = null;
+    }
     if (tool !== 'gate') {
       gatePressRef.current = null;
     }
@@ -1178,6 +1389,8 @@ export function SandCanvas({
     selectorRef.current = createEmptySelectorState();
     signPressRef.current = null;
     signDragRef.current = null;
+    bufferDragRef.current = null;
+    vortexDragRef.current = null;
     gatePressRef.current = null;
     reducerPressRef.current = null;
     syncSelectorUi();
@@ -1366,6 +1579,8 @@ export function SandCanvas({
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
+          bufferDragRef.current = null;
+          vortexDragRef.current = null;
           syncUndoCount();
           pointerRef.current.active = false;
           pointerRef.current.pointerId = null;
@@ -1441,6 +1656,8 @@ export function SandCanvas({
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
+          bufferDragRef.current = null;
+          vortexDragRef.current = null;
           syncUndoCount();
 
           engine.restoreWorldSnapshot(targetWorld);
@@ -1473,6 +1690,8 @@ export function SandCanvas({
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
+          bufferDragRef.current = null;
+          vortexDragRef.current = null;
           syncUndoCount();
 
           engine.restoreWorldSnapshot(parentSnapshot);
@@ -1504,6 +1723,8 @@ export function SandCanvas({
           undoStackRef.current = [];
           signPressRef.current = null;
           signDragRef.current = null;
+          bufferDragRef.current = null;
+          vortexDragRef.current = null;
           syncUndoCount();
           engine.restoreWorldSnapshot(snapshot);
           if (offscreen.width !== engine.width || offscreen.height !== engine.height) {
@@ -1665,6 +1886,8 @@ export function SandCanvas({
       p.vx = 0;
       p.vy = 0;
       signDragRef.current = null;
+      bufferDragRef.current = null;
+      vortexDragRef.current = null;
     };
 
     const clearPendingTouch = () => {
@@ -1760,6 +1983,38 @@ export function SandCanvas({
       }
     };
 
+    const payloadToolForInventory = (step: FixedTilePayload): ToolMode | null => {
+      switch (step.kind) {
+        case 'wall':
+          return 'wall';
+        case 'laser':
+          return 'laser';
+        case 'bomb':
+          return 'bomb';
+        case 'gate':
+          return 'gate';
+        case 'reducer':
+          return 'reducer';
+        case 'conveyor':
+          return 'conveyor';
+        case 'hopper':
+          return step.mode === 'sieve' ? 'sieve' : 'hopper';
+        case 'hole':
+          return 'emitter';
+        case 'portal':
+          return 'portal';
+        case 'sign':
+          return 'sign';
+        default:
+          return null;
+      }
+    };
+
+    const canPlaceTool = (t: ToolMode | null): boolean => {
+      if (propsRef.current.creativeMode || t === null) return true;
+      return engine.hasVortexInventory(t);
+    };
+
     const commitOrWaitFixedStep = (step: FixedTilePayload & { actionId: number | null }): boolean => {
       if (
         step.left + TILE_SIZE <= 0 ||
@@ -1771,6 +2026,13 @@ export function SandCanvas({
       }
 
       const key = `${step.left},${step.top}`;
+      const before = engine.getFixedTileSnapshot(step.left, step.top);
+      const beforeTool = snapshotToolForInventory(before);
+      const reqTool = step.kind !== 'snapshot' ? payloadToolForInventory(step) : null;
+      if (reqTool !== null && reqTool !== beforeTool && !canPlaceTool(reqTool)) {
+        return false;
+      }
+
       const isForgeSnap = step.kind === 'snapshot' && step.snapshot.kind === 'forge';
       const isSignStep = step.kind === 'sign' || (step.kind === 'snapshot' && step.snapshot.kind === 'sign');
       // La tolva y el cartel en fondo son transparentes: se crean aunque haya partículas u objetos
@@ -1786,7 +2048,6 @@ export function SandCanvas({
         return false;
       }
 
-      const before = engine.getFixedTileSnapshot(step.left, step.top);
       const prevKey =
         step.kind === 'hopper' && step.prevLeft !== null && step.prevTop !== null
           ? `${step.prevLeft},${step.prevTop}`
@@ -1834,9 +2095,10 @@ export function SandCanvas({
         return;
       }
       if (step.kind === 'forge') {
-        const { forgeShape: shape, forgeMetal: metal } = propsRef.current;
+        const { forgeMetal: metal } = propsRef.current;
         const hadForge = engine.hasForgeAt(step.left, step.top);
-        if (engine.placeForge(step.left, step.top, lastForgeDirRef.current, shape, metal) && !hadForge) {
+        if (!hadForge && !canPlaceTool('forge')) return;
+        if (engine.placeForge(step.left, step.top, lastForgeDirRef.current, metal) && !hadForge) {
           engine.consumeVortexInventory('forge');
         }
         return;
@@ -3178,11 +3440,14 @@ export function SandCanvas({
           const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
           const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
           const saved = propsRef.current.selectedSavedChest;
+          if (!saved && !canPlaceTool('chest')) return;
           const created = saved
             ? engine.placeSavedChest(clampedX, clampedY, saved)
             : engine.placeChest(clampedX, clampedY);
           if (created) {
-            engine.consumeVortexInventory('chest');
+            if (!saved) {
+              engine.consumeVortexInventory('chest');
+            }
             if (saved) {
               propsRef.current.onSavedChestPlaced?.(saved.id);
             }
@@ -3199,6 +3464,89 @@ export function SandCanvas({
       if (currentTool === null || currentTool === 'vortex' || currentTool === 'hand') {
         const { gx, gy } = toGridCoords(clientX, clientY);
         const existingVortex = engine.vortexAtPixel(gx, gy);
+        if (currentTool === 'vortex') {
+          if (gx < 0 || gx > engine.width || gy < 0 || gy > engine.height) {
+            return;
+          }
+          const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+          const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+          const p = pointerRef.current;
+          p.gridX = clampedX;
+          p.gridY = clampedY;
+          p.inside = true;
+          p.active = true;
+          p.pointerId = pointerId;
+          p.isTouch = touchMapRef.current.size > 0;
+          p.activeSince = performance.now();
+          p.prevGridX = clampedX;
+          p.prevGridY = clampedY;
+          p.lastMoveTime = p.activeSince;
+          p.vx = 0;
+          p.vy = 0;
+          p.tileAnchor = null;
+          p.buildSession = null;
+          p.eraseAction = null;
+
+          if (existingVortex) {
+            vortexDragRef.current = {
+              pointerId,
+              mode: 'move',
+              sourceTx: existingVortex.tx,
+              sourceTy: existingVortex.ty,
+              grabOffsetX: clampedX - existingVortex.tx,
+              grabOffsetY: clampedY - existingVortex.ty,
+              curLeft: existingVortex.tx,
+              curTop: existingVortex.ty,
+              deleteTarget: null,
+              moved: false,
+              startClientX: clientX,
+              startClientY: clientY,
+              isTouch: p.isTouch,
+            };
+          } else if (canPlaceTool('vortex')) {
+            const origin = engine.vortexOrigin(clampedX, clampedY);
+            const exact = engine.getVortexByOrigin(origin.left, origin.top);
+            vortexDragRef.current = {
+              pointerId,
+              mode: 'place',
+              sourceTx: origin.left,
+              sourceTy: origin.top,
+              grabOffsetX: VORTEX_SIZE * 0.5,
+              grabOffsetY: VORTEX_SIZE * 0.5,
+              curLeft: origin.left,
+              curTop: origin.top,
+              deleteTarget: exact,
+              moved: false,
+              startClientX: clientX,
+              startClientY: clientY,
+              isTouch: p.isTouch,
+            };
+          } else {
+            const origin = engine.vortexOrigin(clampedX, clampedY);
+            vortexDragRef.current = {
+              pointerId,
+              mode: 'delete',
+              sourceTx: origin.left,
+              sourceTy: origin.top,
+              grabOffsetX: VORTEX_SIZE * 0.5,
+              grabOffsetY: VORTEX_SIZE * 0.5,
+              curLeft: origin.left,
+              curTop: origin.top,
+              deleteTarget: null,
+              moved: false,
+              startClientX: clientX,
+              startClientY: clientY,
+              isTouch: p.isTouch,
+            };
+          }
+          syncCursor();
+          try {
+            displayCanvas.setPointerCapture(pointerId);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
         if (existingVortex) {
           const key = `${existingVortex.tx},${existingVortex.ty}`;
           const info = engine.getVortexPopupInfo(key);
@@ -3210,23 +3558,6 @@ export function SandCanvas({
             propsRef.current.onOpenVortex?.(info);
             return;
           }
-        }
-        if (currentTool === 'vortex') {
-          const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
-          const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
-          const prevCount = engine.getVortices().length;
-          const created = engine.placeVortex(clampedX, clampedY);
-          if (created) {
-            if (engine.getVortices().length > prevCount) {
-              engine.consumeVortexInventory('vortex');
-            }
-            if (!interactedRef.current) {
-              interactedRef.current = true;
-              propsRef.current.onFirstInteract();
-            }
-            propsRef.current.onStats(engine.getStats());
-          }
-          return;
         }
       }
 
@@ -3339,6 +3670,7 @@ export function SandCanvas({
           }
           return;
         }
+        if (!canPlaceTool('sign')) return;
         const origin = SandEngine.getTileOrigin(clampedX, clampedY, engine.height);
         p.active = true;
         p.pointerId = pointerId;
@@ -3370,16 +3702,86 @@ export function SandCanvas({
 
       if (propsRef.current.tool === 'buffer') {
         const { gx, gy } = toGridCoords(clientX, clientY);
+        if (gx < 0 || gx > engine.width || gy < 0 || gy > engine.height) {
+          return;
+        }
         const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
         const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
-        const created = engine.placeBufferBlock(clampedX, clampedY);
-        if (created) {
-          engine.consumeVortexInventory('buffer');
-          if (!interactedRef.current) {
-            interactedRef.current = true;
-            propsRef.current.onFirstInteract();
-          }
-          propsRef.current.onStats(engine.getStats());
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = true;
+        p.active = true;
+        p.pointerId = pointerId;
+        p.isTouch = touchMapRef.current.size > 0;
+        p.activeSince = performance.now();
+        p.prevGridX = clampedX;
+        p.prevGridY = clampedY;
+        p.lastMoveTime = p.activeSince;
+        p.vx = 0;
+        p.vy = 0;
+        p.tileAnchor = null;
+        p.buildSession = null;
+        p.eraseAction = null;
+
+        const hit = engine.getBufferBlockAt(clampedX, clampedY);
+        if (hit) {
+          bufferDragRef.current = {
+            pointerId,
+            mode: 'move',
+            sourceTx: hit.tx,
+            sourceTy: hit.ty,
+            grabOffsetX: clampedX - hit.tx,
+            grabOffsetY: clampedY - hit.ty,
+            curLeft: hit.tx,
+            curTop: hit.ty,
+            deleteTarget: null,
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            isTouch: p.isTouch,
+          };
+        } else if (canPlaceTool('buffer')) {
+          const origin = engine.bufferOrigin(clampedX, clampedY);
+          const exact = engine.getBufferBlockByOrigin(origin.left, origin.top);
+          bufferDragRef.current = {
+            pointerId,
+            mode: 'place',
+            sourceTx: origin.left,
+            sourceTy: origin.top,
+            grabOffsetX: BUFFER_SIZE * 0.5,
+            grabOffsetY: BUFFER_SIZE * 0.5,
+            curLeft: origin.left,
+            curTop: origin.top,
+            deleteTarget: exact,
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            isTouch: p.isTouch,
+          };
+        } else {
+          const origin = engine.bufferOrigin(clampedX, clampedY);
+          bufferDragRef.current = {
+            pointerId,
+            mode: 'delete',
+            sourceTx: origin.left,
+            sourceTy: origin.top,
+            grabOffsetX: BUFFER_SIZE * 0.5,
+            grabOffsetY: BUFFER_SIZE * 0.5,
+            curLeft: origin.left,
+            curTop: origin.top,
+            deleteTarget: null,
+            moved: false,
+            startClientX: clientX,
+            startClientY: clientY,
+            isTouch: p.isTouch,
+          };
+        }
+        syncCursor();
+        try {
+          displayCanvas.setPointerCapture(pointerId);
+        } catch {
+          // Ignore
         }
         return;
       }
@@ -3737,6 +4139,92 @@ export function SandCanvas({
         return;
       }
 
+      const bdBuf = bufferDragRef.current;
+      if (bdBuf && pointerId === bdBuf.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        if (Math.hypot(clientX - bdBuf.startClientX, clientY - bdBuf.startClientY) > 4) {
+          bdBuf.moved = true;
+        }
+        if (bdBuf.mode === 'move') {
+          const origin = engine.bufferOrigin(
+            clampedX - bdBuf.grabOffsetX + TILE_SIZE * 0.5,
+            clampedY - bdBuf.grabOffsetY + TILE_SIZE * 0.5
+          );
+          bdBuf.curLeft = origin.left;
+          bdBuf.curTop = origin.top;
+          bdBuf.deleteTarget = null;
+        } else if (bdBuf.mode === 'place') {
+          const origin = engine.bufferOrigin(clampedX, clampedY);
+          bdBuf.curLeft = origin.left;
+          bdBuf.curTop = origin.top;
+          bdBuf.deleteTarget = engine.getBufferBlockByOrigin(origin.left, origin.top);
+        } else {
+          const over = engine.getBufferBlockAt(clampedX, clampedY);
+          if (over) {
+            bdBuf.deleteTarget = over;
+            bdBuf.curLeft = over.tx;
+            bdBuf.curTop = over.ty;
+          } else {
+            const origin = engine.bufferOrigin(clampedX, clampedY);
+            bdBuf.deleteTarget = null;
+            bdBuf.curLeft = origin.left;
+            bdBuf.curTop = origin.top;
+          }
+        }
+        syncCursor();
+        return;
+      }
+
+      const vdVor = vortexDragRef.current;
+      if (vdVor && pointerId === vdVor.pointerId) {
+        const { gx, gy } = toGridCoords(clientX, clientY);
+        const clampedX = Math.max(0, Math.min(engine.width - 1, gx));
+        const clampedY = Math.max(0, Math.min(engine.height - 1, gy));
+        const p = pointerRef.current;
+        p.gridX = clampedX;
+        p.gridY = clampedY;
+        p.inside = gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        if (Math.hypot(clientX - vdVor.startClientX, clientY - vdVor.startClientY) > 5) {
+          vdVor.moved = true;
+        }
+        if (vdVor.mode === 'move') {
+          if (vdVor.moved) {
+            const origin = engine.vortexOrigin(
+              clampedX - vdVor.grabOffsetX + TILE_SIZE * 0.5,
+              clampedY - vdVor.grabOffsetY + TILE_SIZE * 0.5
+            );
+            vdVor.curLeft = origin.left;
+            vdVor.curTop = origin.top;
+          }
+          vdVor.deleteTarget = null;
+        } else if (vdVor.mode === 'place') {
+          const origin = engine.vortexOrigin(clampedX, clampedY);
+          vdVor.curLeft = origin.left;
+          vdVor.curTop = origin.top;
+          vdVor.deleteTarget = engine.getVortexByOrigin(origin.left, origin.top);
+        } else {
+          const over = engine.vortexAtPixel(clampedX, clampedY);
+          if (over) {
+            vdVor.deleteTarget = over;
+            vdVor.curLeft = over.tx;
+            vdVor.curTop = over.ty;
+          } else {
+            const origin = engine.vortexOrigin(clampedX, clampedY);
+            vdVor.deleteTarget = null;
+            vdVor.curLeft = origin.left;
+            vdVor.curTop = origin.top;
+          }
+        }
+        syncCursor();
+        return;
+      }
+
       if (panDragRef.current && pointerId === panDragRef.current.pointerId) {
         const pd = panDragRef.current;
         applyZoomAt(viewRef.current.zoom, clientX, clientY, pd.anchorGx, pd.anchorGy);
@@ -3871,6 +4359,8 @@ export function SandCanvas({
       laserDragRef.current = null;
       signPressRef.current = null;
       signDragRef.current = null;
+      bufferDragRef.current = null;
+      vortexDragRef.current = null;
       gatePressRef.current = null;
       reducerPressRef.current = null;
       if (panDragRef.current) {
@@ -4221,8 +4711,9 @@ export function SandCanvas({
               }
               const key = `${left},${top}`;
               const before = engine.getFixedTileSnapshot(left, top);
+              if (before.kind !== 'sign' && !canPlaceTool('sign')) continue;
               if (engine.placeSignTile(left, top)) {
-                engine.consumeVortexInventory('sign');
+                if (before.kind !== 'sign') engine.consumeVortexInventory('sign');
                 const after = engine.getFixedTileSnapshot(left, top);
                 if (!snapshotsEqual(before, after) && !action.tiles.has(key)) {
                   action.tiles.set(key, { key, tx: left, ty: top, before });
@@ -4232,6 +4723,159 @@ export function SandCanvas({
           }
           if (action.tiles.size > 0) {
             pushUndoAction(action);
+            if (!interactedRef.current) {
+              interactedRef.current = true;
+              propsRef.current.onFirstInteract();
+            }
+            propsRef.current.onStats(engine.getStats());
+          }
+        }
+
+        if (e && e.pointerType === 'touch') {
+          p.inside = false;
+        } else if (e) {
+          const rect = displayCanvas.getBoundingClientRect();
+          const inRect =
+            e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+          const { gx, gy } = toGridCoords(e.clientX, e.clientY);
+          p.inside = inRect && gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        }
+        syncCursor();
+        return;
+      }
+
+      const bdBuf = bufferDragRef.current;
+      if (bdBuf && (!e || e.pointerId === bdBuf.pointerId)) {
+        bufferDragRef.current = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        const p = pointerRef.current;
+        p.active = false;
+        p.pointerId = null;
+        p.isTouch = false;
+        p.tileAnchor = null;
+        p.buildSession = null;
+        p.eraseAction = null;
+        p.vx = 0;
+        p.vy = 0;
+
+        if (!e || e.type === 'pointerup') {
+          let changed = false;
+          if (bdBuf.mode === 'place') {
+            if (bdBuf.deleteTarget) {
+              if (engine.removeBufferBlock(bdBuf.deleteTarget.tx, bdBuf.deleteTarget.ty)) {
+                engine.recoverVortexInventory('buffer');
+                changed = true;
+              }
+            } else if (!engine.hasBufferBlockOverlap(bdBuf.curLeft, bdBuf.curTop)) {
+              const created = engine.placeBufferBlock(bdBuf.curLeft, bdBuf.curTop);
+              if (created) {
+                engine.consumeVortexInventory('buffer');
+                changed = true;
+              }
+            }
+          } else if (bdBuf.mode === 'move') {
+            if (bdBuf.curLeft !== bdBuf.sourceTx || bdBuf.curTop !== bdBuf.sourceTy) {
+              const moved = engine.moveBufferBlock(bdBuf.sourceTx, bdBuf.sourceTy, bdBuf.curLeft, bdBuf.curTop);
+              if (moved) changed = true;
+            }
+          } else if (bdBuf.mode === 'delete') {
+            if (bdBuf.deleteTarget) {
+              if (engine.removeBufferBlock(bdBuf.deleteTarget.tx, bdBuf.deleteTarget.ty)) {
+                engine.recoverVortexInventory('buffer');
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            if (!interactedRef.current) {
+              interactedRef.current = true;
+              propsRef.current.onFirstInteract();
+            }
+            propsRef.current.onStats(engine.getStats());
+          }
+        }
+
+        if (e && e.pointerType === 'touch') {
+          p.inside = false;
+        } else if (e) {
+          const rect = displayCanvas.getBoundingClientRect();
+          const inRect =
+            e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+          const { gx, gy } = toGridCoords(e.clientX, e.clientY);
+          p.inside = inRect && gx >= 0 && gx <= engine.width && gy >= 0 && gy <= engine.height;
+        }
+        syncCursor();
+        return;
+      }
+
+      const vdVor = vortexDragRef.current;
+      if (vdVor && (!e || e.pointerId === vdVor.pointerId)) {
+        vortexDragRef.current = null;
+        if (e) {
+          try {
+            displayCanvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore
+          }
+        }
+        const p = pointerRef.current;
+        p.active = false;
+        p.pointerId = null;
+        p.isTouch = false;
+        p.tileAnchor = null;
+        p.buildSession = null;
+        p.eraseAction = null;
+        p.vx = 0;
+        p.vy = 0;
+
+        if (!e || e.type === 'pointerup') {
+          let changed = false;
+          if (vdVor.mode === 'place') {
+            if (vdVor.deleteTarget) {
+              if (engine.detachVortexAt(vdVor.deleteTarget.tx, vdVor.deleteTarget.ty)) {
+                engine.recoverVortexInventory('vortex');
+                changed = true;
+              }
+            } else if (!engine.hasVortexOverlap(vdVor.curLeft, vdVor.curTop)) {
+              const prevCount = engine.getVortices().length;
+              const created = engine.placeVortex(vdVor.curLeft, vdVor.curTop);
+              if (created) {
+                if (engine.getVortices().length > prevCount) {
+                  engine.consumeVortexInventory('vortex');
+                }
+                changed = true;
+              }
+            }
+          } else if (vdVor.mode === 'move') {
+            if (!vdVor.moved) {
+              const key = `${vdVor.sourceTx},${vdVor.sourceTy}`;
+              const info = engine.getVortexPopupInfo(key);
+              if (info) {
+                if (!interactedRef.current) {
+                  interactedRef.current = true;
+                  propsRef.current.onFirstInteract();
+                }
+                propsRef.current.onOpenVortex?.(info);
+              }
+            } else if (vdVor.curLeft !== vdVor.sourceTx || vdVor.curTop !== vdVor.sourceTy) {
+              const moved = engine.moveVortex(vdVor.sourceTx, vdVor.sourceTy, vdVor.curLeft, vdVor.curTop);
+              if (moved) changed = true;
+            }
+          } else if (vdVor.mode === 'delete') {
+            if (vdVor.deleteTarget) {
+              if (engine.detachVortexAt(vdVor.deleteTarget.tx, vdVor.deleteTarget.ty)) {
+                engine.recoverVortexInventory('vortex');
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
             if (!interactedRef.current) {
               interactedRef.current = true;
               propsRef.current.onFirstInteract();
@@ -4607,6 +5251,70 @@ export function SandCanvas({
         displayCtx.restore();
       }
 
+      // Indicadores sobre buffers adyacentes a cofres cerrados: icono del elemento + partículas pendientes
+      const chestBufferOverlays = engine.getLockedChestBufferOverlays();
+      if (chestBufferOverlays.length > 0) {
+        const sx = cw / viewW;
+        const sy = ch / viewH;
+        const grouped = new Map<string, typeof chestBufferOverlays>();
+        for (const ov of chestBufferOverlays) {
+          const gKey = `${ov.tx},${ov.ty}`;
+          let arr = grouped.get(gKey);
+          if (!arr) {
+            arr = [];
+            grouped.set(gKey, arr);
+          }
+          arr.push(ov);
+        }
+        displayCtx.save();
+        for (const group of grouped.values()) {
+          const first = group[0];
+          const bx = (first.tx - v.panX) * sx;
+          const by = (first.ty - v.panY) * sy;
+          const bw = first.size * sx;
+          const bh = first.size * sy;
+          const minSide = Math.min(bw, bh);
+          if (minSide < 12) continue;
+
+          if (group.length === 1) {
+            const ov = first;
+            const iconSize = Math.max(9, Math.min(28, minSide * 0.44));
+            drawBufferElementIcon(displayCtx, ov.element, bx + bw * 0.5, by + bh * 0.36, iconSize);
+            const label = String(ov.pending);
+            const fontPx = Math.max(9, Math.min(16, minSide * (label.length >= 5 ? 0.2 : 0.25)));
+            displayCtx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            displayCtx.textAlign = 'center';
+            displayCtx.textBaseline = 'middle';
+            displayCtx.lineJoin = 'round';
+            displayCtx.lineWidth = Math.max(2.2, fontPx * 0.28);
+            displayCtx.strokeStyle = 'rgba(12, 14, 12, 0.92)';
+            displayCtx.strokeText(label, bx + bw * 0.5, by + bh * 0.76);
+            displayCtx.fillStyle = ov.pending === 0 ? '#a7f3d0' : '#fef9ee';
+            displayCtx.fillText(label, bx + bw * 0.5, by + bh * 0.76);
+          } else {
+            const shown = group.slice(0, 2);
+            const rowH = bh / shown.length;
+            const iconSize = Math.max(8, Math.min(18, rowH * 0.56));
+            const fontPx = Math.max(8, Math.min(13, rowH * 0.42));
+            displayCtx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            displayCtx.textAlign = 'left';
+            displayCtx.textBaseline = 'middle';
+            displayCtx.lineJoin = 'round';
+            displayCtx.lineWidth = Math.max(2, fontPx * 0.26);
+            displayCtx.strokeStyle = 'rgba(12, 14, 12, 0.92)';
+            shown.forEach((ov, idx) => {
+              const cy = by + rowH * (idx + 0.5);
+              drawBufferElementIcon(displayCtx, ov.element, bx + bw * 0.24, cy, iconSize);
+              const label = String(ov.pending);
+              displayCtx.strokeText(label, bx + bw * 0.44, cy);
+              displayCtx.fillStyle = ov.pending === 0 ? '#a7f3d0' : '#fef9ee';
+              displayCtx.fillText(label, bx + bw * 0.44, cy);
+            });
+          }
+        }
+        displayCtx.restore();
+      }
+
       // Animaciones mágicas de desbloqueo de cofres:
       // 0.00..0.28 brillo del material → 0.28..0.72 explosión lenta → 0.42..0.72 llave aparece y brilla → 0.72..0.92 llave baja al cofre → 0.92+ destello final
       const unlockEffects = engine.getChestUnlockEffects();
@@ -4832,7 +5540,10 @@ export function SandCanvas({
         displayCtx.rect(-v.panX * sx, -v.panY * sy, engine.width * sx, engine.height * sy);
         displayCtx.clip();
 
-        // Pasada 1: rellenos (sin save/restore para cuerpos rectos)
+        // Pasada 1: rellenos planos para objetos no-lingote y sprites cacheados para lingotes 3×5
+        const sprites = getIngotSprites();
+        const nowMs = performance.now();
+        const glints: Array<{ x: number; y: number; size: number; alpha: number }> = [];
         let lastColor = '';
         for (let k = 0; k < rigids.length; k++) {
           const obj = rigids[k];
@@ -4845,15 +5556,59 @@ export function SandCanvas({
           ) {
             continue;
           }
+          const rw = obj.w * sx;
+          const rh = obj.h * sy;
+          const px = (obj.x - vpLeft) * sx;
+          const py = (obj.y - vpTop) * sy;
+
+          if (obj.isIngot && obj.ingotMetal) {
+            const sprite = sprites[obj.ingotMetal];
+            const vertical = obj.w < obj.h;
+            const drawW = vertical ? rh : rw;
+            const drawH = vertical ? rw : rh;
+            const rot = obj.angle + (vertical ? Math.PI * 0.5 : 0);
+            const prevSmooth: boolean = displayCtx.imageSmoothingEnabled;
+            displayCtx.imageSmoothingEnabled = false;
+            if (Math.abs(rot) < 0.002) {
+              displayCtx.drawImage(sprite, px - drawW * 0.5, py - drawH * 0.5, drawW, drawH);
+            } else {
+              displayCtx.save();
+              displayCtx.translate(px, py);
+              displayCtx.rotate(rot);
+              displayCtx.drawImage(sprite, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+              displayCtx.restore();
+            }
+            displayCtx.imageSmoothingEnabled = prevSmooth;
+
+            // Destello esporádico en cruz pixel art (hash determinístico por id y ciclo lento)
+            const h1 = ((obj.id * 2654435761) >>> 0) % 1000;
+            const period = 2400 + (h1 % 1400);
+            const activeMs = 280;
+            const phase = (nowMs + h1 * 17) % period;
+            if (phase < activeMs) {
+              const t = phase / activeMs;
+              const pulse = t < 0.5 ? t * 2 : (1 - t) * 2;
+              const offX = h1 % 2 === 0 ? 0.34 : -0.34;
+              const offY = vertical ? -0.32 : -0.28;
+              const lx = offX * drawW;
+              const ly = offY * drawH;
+              const c = Math.cos(rot);
+              const s = Math.sin(rot);
+              glints.push({
+                x: px + lx * c - ly * s,
+                y: py + lx * s + ly * c,
+                size: Math.max(1.5, Math.min(rw, rh) * 0.36) * (0.5 + 0.5 * pulse),
+                alpha: 0.35 + 0.65 * pulse,
+              });
+            }
+            continue;
+          }
+
           const col = `rgb(${obj.r},${obj.g},${obj.b})`;
           if (col !== lastColor) {
             displayCtx.fillStyle = col;
             lastColor = col;
           }
-          const rw = obj.w * sx;
-          const rh = obj.h * sy;
-          const px = (obj.x - vpLeft) * sx;
-          const py = (obj.y - vpTop) * sy;
           if (Math.abs(obj.angle) < 0.002) {
             displayCtx.fillRect(px - rw * 0.5, py - rh * 0.5, rw, rh);
           } else {
@@ -4865,12 +5620,12 @@ export function SandCanvas({
           }
         }
 
-        // Pasada 2: bordes agrupados por estilo para reducir llamadas de dibujo
+        // Pasada 2: bordes agrupados por estilo para reducir llamadas de dibujo (solo no-lingotes)
         let hasBigRect = false;
         displayCtx.beginPath();
         for (let k = 0; k < rigids.length; k++) {
           const obj = rigids[k];
-          if (obj.w < 2 || obj.h < 2 || Math.abs(obj.angle) >= 0.002) continue;
+          if ((obj.isIngot && obj.ingotMetal) || obj.w < 2 || obj.h < 2 || Math.abs(obj.angle) >= 0.002) continue;
           const maxR = Math.max(obj.w, obj.h) * 0.72;
           if (
             obj.x + maxR < vpLeft ||
@@ -4895,7 +5650,7 @@ export function SandCanvas({
         displayCtx.beginPath();
         for (let k = 0; k < rigids.length; k++) {
           const obj = rigids[k];
-          if ((obj.w >= 2 && obj.h >= 2) || Math.abs(obj.angle) >= 0.002) continue;
+          if ((obj.isIngot && obj.ingotMetal) || (obj.w >= 2 && obj.h >= 2) || Math.abs(obj.angle) >= 0.002) continue;
           const maxR = Math.max(obj.w, obj.h) * 0.72;
           if (
             obj.x + maxR < vpLeft ||
@@ -4916,10 +5671,10 @@ export function SandCanvas({
           displayCtx.stroke();
         }
 
-        // Pasada 3: bordes de cuerpos rotados
+        // Pasada 3: bordes de cuerpos rotados (solo no-lingotes)
         for (let k = 0; k < rigids.length; k++) {
           const obj = rigids[k];
-          if (Math.abs(obj.angle) < 0.002) continue;
+          if ((obj.isIngot && obj.ingotMetal) || Math.abs(obj.angle) < 0.002) continue;
           const maxR = Math.max(obj.w, obj.h) * 0.72;
           if (
             obj.x + maxR < vpLeft ||
@@ -4939,6 +5694,22 @@ export function SandCanvas({
           displayCtx.lineWidth = isBig ? bigLw : smallLw;
           displayCtx.strokeRect(-rw * 0.5, -rh * 0.5, rw, rh);
           displayCtx.restore();
+        }
+
+        // Pasada 4: destellos en cruz pixel art esporádicos sobre lingotes (sin shadowBlur)
+        if (glints.length > 0) {
+          displayCtx.fillStyle = '#ffffff';
+          for (let i = 0; i < glints.length; i++) {
+            const g = glints[i];
+            const pxSize = Math.max(1, Math.round(g.size * 0.72));
+            const gx = Math.round(g.x);
+            const gy = Math.round(g.y);
+            const half = Math.floor(pxSize / 2);
+            displayCtx.globalAlpha = g.alpha;
+            displayCtx.fillRect(gx - pxSize - half, gy - half, pxSize * 3, pxSize);
+            displayCtx.fillRect(gx - half, gy - pxSize - half, pxSize, pxSize * 3);
+          }
+          displayCtx.globalAlpha = 1;
         }
         displayCtx.restore();
       }
@@ -5608,42 +6379,287 @@ export function SandCanvas({
           displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.36);
           displayCtx.strokeRect(rx, ry, rw, rh);
         } else if (activeTool === 'vortex') {
-          const margin = ((VORTEX_ACTION_SIZE - VORTEX_SIZE) / 2);
-          const ax = (left - margin - v.panX) * scaleX;
-          const ay = (top - margin - v.panY) * scaleY;
-          const aw = VORTEX_ACTION_SIZE * scaleX;
-          const ah = VORTEX_ACTION_SIZE * scaleY;
-          displayCtx.setLineDash([Math.max(4, strokeScale * 1.1), Math.max(3, strokeScale * 0.9)]);
-          displayCtx.strokeStyle = 'rgba(167, 139, 250, 0.52)';
-          displayCtx.lineWidth = Math.max(1.1, strokeScale * 0.28);
-          displayCtx.strokeRect(ax, ay, aw, ah);
-          displayCtx.setLineDash([]);
-          const cut = rw * 0.29;
-          displayCtx.beginPath();
-          displayCtx.moveTo(rx + cut, ry);
-          displayCtx.lineTo(rx + rw - cut, ry);
-          displayCtx.lineTo(rx + rw, ry + cut);
-          displayCtx.lineTo(rx + rw, ry + rh - cut);
-          displayCtx.lineTo(rx + rw - cut, ry + rh);
-          displayCtx.lineTo(rx + cut, ry + rh);
-          displayCtx.lineTo(rx, ry + rh - cut);
-          displayCtx.lineTo(rx, ry + cut);
-          displayCtx.closePath();
-          displayCtx.fillStyle = 'rgba(124, 58, 237, 0.2)';
-          displayCtx.fill();
-          displayCtx.strokeStyle = p.active ? '#ede9fe' : 'rgba(196, 181, 253, 0.95)';
-          displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.38);
-          displayCtx.stroke();
+          const vd = vortexDragRef.current;
+          const traceOctagon = (ox: number, oy: number, ow: number, oh: number) => {
+            const cut = ow * 0.29;
+            displayCtx.beginPath();
+            displayCtx.moveTo(ox + cut, oy);
+            displayCtx.lineTo(ox + ow - cut, oy);
+            displayCtx.lineTo(ox + ow, oy + cut);
+            displayCtx.lineTo(ox + ow, oy + oh - cut);
+            displayCtx.lineTo(ox + ow - cut, oy + oh);
+            displayCtx.lineTo(ox + cut, oy + oh);
+            displayCtx.lineTo(ox, oy + oh - cut);
+            displayCtx.lineTo(ox, oy + cut);
+            displayCtx.closePath();
+          };
+          const drawVortexCross = (ox: number, oy: number, ow: number, oh: number) => {
+            const pad = Math.min(ow, oh) * 0.24;
+            displayCtx.beginPath();
+            displayCtx.moveTo(ox + pad, oy + pad);
+            displayCtx.lineTo(ox + ow - pad, oy + oh - pad);
+            displayCtx.moveTo(ox + ow - pad, oy + pad);
+            displayCtx.lineTo(ox + pad, oy + oh - pad);
+            displayCtx.stroke();
+          };
+          const drawActionAura = (worldX: number, worldY: number, color: string) => {
+            const margin = (VORTEX_ACTION_SIZE - VORTEX_SIZE) / 2;
+            const ax = (worldX - margin - v.panX) * scaleX;
+            const ay = (worldY - margin - v.panY) * scaleY;
+            const aw = VORTEX_ACTION_SIZE * scaleX;
+            const ah = VORTEX_ACTION_SIZE * scaleY;
+            displayCtx.save();
+            displayCtx.setLineDash([Math.max(4, strokeScale * 1.1), Math.max(3, strokeScale * 0.9)]);
+            displayCtx.strokeStyle = color;
+            displayCtx.lineWidth = Math.max(1.1, strokeScale * 0.28);
+            displayCtx.strokeRect(ax, ay, aw, ah);
+            displayCtx.restore();
+          };
+          if (vd) {
+            const vx = (vd.curLeft - v.panX) * scaleX;
+            const vy = (vd.curTop - v.panY) * scaleY;
+            const vw = VORTEX_SIZE * scaleX;
+            const vh = VORTEX_SIZE * scaleY;
+            if (vd.mode === 'move') {
+              const sourceVortex = engine.vortexAt(vd.sourceTx, vd.sourceTy);
+              if (vd.moved && (vd.curLeft !== vd.sourceTx || vd.curTop !== vd.sourceTy)) {
+                const ox = (vd.sourceTx - v.panX) * scaleX;
+                const oy = (vd.sourceTy - v.panY) * scaleY;
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(3, strokeScale * 0.9), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(167, 139, 250, 0.42)';
+                displayCtx.lineWidth = Math.max(1.1, strokeScale * 0.25);
+                traceOctagon(ox, oy, vw, vh);
+                displayCtx.stroke();
+                displayCtx.restore();
+              }
+              const overlap = engine.hasVortexOverlap(vd.curLeft, vd.curTop, sourceVortex);
+              if (!overlap) drawActionAura(vd.curLeft, vd.curTop, 'rgba(167, 139, 250, 0.55)');
+              traceOctagon(vx, vy, vw, vh);
+              displayCtx.fillStyle = overlap ? 'rgba(239, 68, 68, 0.26)' : 'rgba(124, 58, 237, 0.26)';
+              displayCtx.fill();
+              displayCtx.save();
+              displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              displayCtx.strokeStyle = overlap ? '#fca5a5' : '#ede9fe';
+              displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.38);
+              displayCtx.stroke();
+              displayCtx.restore();
+            } else if (vd.mode === 'place') {
+              const isDelete = vd.deleteTarget !== null;
+              const isInvalid = !isDelete && engine.hasVortexOverlap(vd.curLeft, vd.curTop);
+              if (!isDelete && !isInvalid) drawActionAura(vd.curLeft, vd.curTop, 'rgba(167, 139, 250, 0.52)');
+              traceOctagon(vx, vy, vw, vh);
+              displayCtx.fillStyle = isDelete
+                ? 'rgba(239, 68, 68, 0.36)'
+                : isInvalid
+                  ? 'rgba(239, 68, 68, 0.22)'
+                  : 'rgba(124, 58, 237, 0.24)';
+              displayCtx.fill();
+              displayCtx.save();
+              if (!isDelete) {
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              }
+              displayCtx.strokeStyle = isDelete ? '#f87171' : isInvalid ? '#fca5a5' : '#ede9fe';
+              displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.38);
+              displayCtx.stroke();
+              if (isDelete) {
+                displayCtx.strokeStyle = 'rgba(254, 202, 202, 0.92)';
+                displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.4);
+                drawVortexCross(vx, vy, vw, vh);
+              }
+              displayCtx.restore();
+            } else {
+              const locked = vd.deleteTarget !== null;
+              traceOctagon(vx, vy, vw, vh);
+              displayCtx.fillStyle = locked ? 'rgba(239, 68, 68, 0.38)' : 'rgba(239, 68, 68, 0.22)';
+              displayCtx.fill();
+              displayCtx.save();
+              if (!locked) {
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              }
+              displayCtx.strokeStyle = locked ? '#ef4444' : '#fca5a5';
+              displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.38);
+              displayCtx.stroke();
+              displayCtx.strokeStyle = locked ? 'rgba(254, 202, 202, 0.95)' : 'rgba(252, 165, 165, 0.65)';
+              displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.38);
+              drawVortexCross(vx, vy, vw, vh);
+              displayCtx.restore();
+            }
+          } else {
+            const hasStock = canPlaceTool('vortex');
+            const over = engine.vortexAtPixel(p.gridX, p.gridY);
+            if (!hasStock) {
+              if (over) {
+                const ox = (over.tx - v.panX) * scaleX;
+                const oy = (over.ty - v.panY) * scaleY;
+                traceOctagon(ox, oy, rw, rh);
+                displayCtx.fillStyle = 'rgba(124, 58, 237, 0.14)';
+                displayCtx.fill();
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(196, 181, 253, 0.85)';
+                displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.34);
+                displayCtx.stroke();
+                displayCtx.restore();
+              } else {
+                traceOctagon(rx, ry, rw, rh);
+                displayCtx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+                displayCtx.fill();
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+                displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.34);
+                displayCtx.stroke();
+                displayCtx.restore();
+              }
+            } else if (over) {
+              const ox = (over.tx - v.panX) * scaleX;
+              const oy = (over.ty - v.panY) * scaleY;
+              traceOctagon(ox, oy, rw, rh);
+              displayCtx.fillStyle = 'rgba(124, 58, 237, 0.16)';
+              displayCtx.fill();
+              displayCtx.save();
+              displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              displayCtx.strokeStyle = 'rgba(196, 181, 253, 0.92)';
+              displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.36);
+              displayCtx.stroke();
+              displayCtx.restore();
+            } else {
+              const overlap = engine.hasVortexOverlap(left, top);
+              if (!overlap) drawActionAura(left, top, 'rgba(167, 139, 250, 0.52)');
+              traceOctagon(rx, ry, rw, rh);
+              displayCtx.fillStyle = overlap ? 'rgba(239, 68, 68, 0.22)' : 'rgba(124, 58, 237, 0.2)';
+              displayCtx.fill();
+              displayCtx.strokeStyle = overlap ? '#fca5a5' : 'rgba(196, 181, 253, 0.95)';
+              displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.38);
+              displayCtx.stroke();
+            }
+          }
         } else if (activeTool === 'buffer') {
-          const overlap = engine.hasBufferBlockOverlap(left, top);
-          displayCtx.fillStyle = overlap ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-          displayCtx.fillRect(rx, ry, rw, rh);
-          displayCtx.save();
-          displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
-          displayCtx.strokeStyle = overlap ? '#fca5a5' : (p.active ? '#d1fae5' : 'rgba(52, 211, 153, 0.95)');
-          displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
-          displayCtx.strokeRect(rx, ry, rw, rh);
-          displayCtx.restore();
+          const bd = bufferDragRef.current;
+          const drawDeleteCross = (x: number, y: number, w: number, h: number) => {
+            const pad = Math.min(w, h) * 0.22;
+            displayCtx.beginPath();
+            displayCtx.moveTo(x + pad, y + pad);
+            displayCtx.lineTo(x + w - pad, y + h - pad);
+            displayCtx.moveTo(x + w - pad, y + pad);
+            displayCtx.lineTo(x + pad, y + h - pad);
+            displayCtx.stroke();
+          };
+          if (bd) {
+            const bx = (bd.curLeft - v.panX) * scaleX;
+            const by = (bd.curTop - v.panY) * scaleY;
+            const bw = BUFFER_SIZE * scaleX;
+            const bh = BUFFER_SIZE * scaleY;
+            if (bd.mode === 'move') {
+              if (bd.curLeft !== bd.sourceTx || bd.curTop !== bd.sourceTy) {
+                const ox = (bd.sourceTx - v.panX) * scaleX;
+                const oy = (bd.sourceTy - v.panY) * scaleY;
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(3, strokeScale * 0.9), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(52, 211, 153, 0.38)';
+                displayCtx.lineWidth = Math.max(1.1, strokeScale * 0.25);
+                displayCtx.strokeRect(ox, oy, bw, bh);
+                displayCtx.restore();
+              }
+              const overlap = engine.hasBufferBlockOverlap(bd.curLeft, bd.curTop, { tx: bd.sourceTx, ty: bd.sourceTy });
+              displayCtx.fillStyle = overlap ? 'rgba(239, 68, 68, 0.26)' : 'rgba(16, 185, 129, 0.3)';
+              displayCtx.fillRect(bx, by, bw, bh);
+              displayCtx.save();
+              displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              displayCtx.strokeStyle = overlap ? '#fca5a5' : '#d1fae5';
+              displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.38);
+              displayCtx.strokeRect(bx, by, bw, bh);
+              displayCtx.restore();
+            } else if (bd.mode === 'place') {
+              const isDelete = bd.deleteTarget !== null;
+              const isInvalid = !isDelete && engine.hasBufferBlockOverlap(bd.curLeft, bd.curTop);
+              displayCtx.fillStyle = isDelete
+                ? 'rgba(239, 68, 68, 0.36)'
+                : isInvalid
+                  ? 'rgba(239, 68, 68, 0.22)'
+                  : 'rgba(16, 185, 129, 0.26)';
+              displayCtx.fillRect(bx, by, bw, bh);
+              displayCtx.save();
+              if (!isDelete) {
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              }
+              displayCtx.strokeStyle = isDelete ? '#f87171' : isInvalid ? '#fca5a5' : '#d1fae5';
+              displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.38);
+              displayCtx.strokeRect(bx, by, bw, bh);
+              if (isDelete) {
+                displayCtx.strokeStyle = 'rgba(254, 202, 202, 0.92)';
+                displayCtx.lineWidth = Math.max(1.6, strokeScale * 0.4);
+                drawDeleteCross(bx, by, bw, bh);
+              }
+              displayCtx.restore();
+            } else {
+              const locked = bd.deleteTarget !== null;
+              displayCtx.fillStyle = locked ? 'rgba(239, 68, 68, 0.38)' : 'rgba(239, 68, 68, 0.22)';
+              displayCtx.fillRect(bx, by, bw, bh);
+              displayCtx.save();
+              if (!locked) {
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+              }
+              displayCtx.strokeStyle = locked ? '#ef4444' : '#fca5a5';
+              displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.38);
+              displayCtx.strokeRect(bx, by, bw, bh);
+              displayCtx.strokeStyle = locked ? 'rgba(254, 202, 202, 0.95)' : 'rgba(252, 165, 165, 0.65)';
+              displayCtx.lineWidth = Math.max(1.5, strokeScale * 0.38);
+              drawDeleteCross(bx, by, bw, bh);
+              displayCtx.restore();
+            }
+          } else {
+            const hasStock = canPlaceTool('buffer');
+            if (!hasStock) {
+              const over = engine.getBufferBlockAt(p.gridX, p.gridY);
+              if (over) {
+                const ox = (over.tx - v.panX) * scaleX;
+                const oy = (over.ty - v.panY) * scaleY;
+                displayCtx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+                displayCtx.fillRect(ox, oy, rw, rh);
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+                displayCtx.lineWidth = Math.max(1.3, strokeScale * 0.34);
+                displayCtx.strokeRect(ox, oy, rw, rh);
+                displayCtx.restore();
+              } else {
+                displayCtx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+                displayCtx.fillRect(rx, ry, rw, rh);
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+                displayCtx.lineWidth = Math.max(1.3, strokeScale * 0.34);
+                displayCtx.strokeRect(rx, ry, rw, rh);
+                displayCtx.restore();
+              }
+            } else {
+              const over = engine.getBufferBlockAt(p.gridX, p.gridY);
+              if (over) {
+                const ox = (over.tx - v.panX) * scaleX;
+                const oy = (over.ty - v.panY) * scaleY;
+                displayCtx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+                displayCtx.fillRect(ox, oy, rw, rh);
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = 'rgba(110, 231, 183, 0.9)';
+                displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
+                displayCtx.strokeRect(ox, oy, rw, rh);
+                displayCtx.restore();
+              } else {
+                const overlap = engine.hasBufferBlockOverlap(left, top);
+                displayCtx.fillStyle = overlap ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+                displayCtx.fillRect(rx, ry, rw, rh);
+                displayCtx.save();
+                displayCtx.setLineDash([Math.max(4, strokeScale * 1.2), Math.max(3, strokeScale * 0.9)]);
+                displayCtx.strokeStyle = overlap ? '#fca5a5' : 'rgba(52, 211, 153, 0.95)';
+                displayCtx.lineWidth = Math.max(1.4, strokeScale * 0.35);
+                displayCtx.strokeRect(rx, ry, rw, rh);
+                displayCtx.restore();
+              }
+            }
+          }
         } else if (activeTool === 'wall' || activeTool === 'laser') {
           displayCtx.fillStyle = 'rgba(168, 161, 152, 0.2)';
           displayCtx.fillRect(rx, ry, rw, rh);

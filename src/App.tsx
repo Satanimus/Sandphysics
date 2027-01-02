@@ -3,7 +3,6 @@ import {
   ArrowDown,
   Backpack,
   BookOpen,
-  BoxSelect,
   BrickWall,
   Check,
   ChevronDown,
@@ -12,8 +11,6 @@ import {
   ChevronUp,
   Copy,
   Download,
-  Droplets,
-  Flame,
   Hand,
   Lock,
   Pause,
@@ -22,10 +19,6 @@ import {
   Rows3,
   Settings,
   Smartphone,
-  Snowflake,
-  Leaf,
-  Gem,
-  FlaskConical,
   StepForward,
   Undo2,
   Upload,
@@ -34,6 +27,13 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import {
+  ELEMENT_PIXEL_SPRITES,
+  TOOL_PIXEL_SPRITES,
+  getEraserPixelSprite,
+  getTerrainPixelSprite,
+  type PixelSprite,
+} from './elementSprites';
 import { SandCanvas, type SandCanvasIO } from './SandCanvas';
 import { decodeLevel, type LevelData } from './levelCodec';
 import { MineGenerator } from './MineGenerator';
@@ -89,9 +89,9 @@ import {
   type FilterElement,
   type HopperMode,
   type HopperDirection,
-  FORGE_SHAPES,
   FORGE_METAL_META,
-  type ForgeShape,
+  INGOT_PIXEL_ART,
+  INGOT_PIXEL_PALETTE,
   type ForgeMetal,
   type HoverInfo,
   type EraseTarget,
@@ -169,7 +169,7 @@ const TOOL_OPTIONS: ToolOption[] = [
   { id: 'eraser', label: 'Goma', keyHint: '-', description: 'Borra muros, elementos y objetos' },
   { id: 'drill', label: 'Taladro', keyHint: 'Q', description: 'Pulsa o mantén pulsado sobre un terreno para perforarlo' },
   { id: 'selector', label: 'Selector', keyHint: 'S', description: 'Clic en bloque para copiar su ajuste; arrastra para seleccionar, mover, copiar o borrar bloques' },
-  { id: 'object', label: 'Objeto', keyHint: 'J', description: 'Clic: crea un objeto de metal o cuarzo (peso de arena)' },
+  { id: 'object', label: 'Lingotes', keyHint: 'J', description: 'Clic: crea un lingote o bloque rígido de metal o cuarzo' },
 ];
 
 const BUILD_TOOL_IDS: ToolMode[] = ['wall', 'laser', 'bomb', 'gate', 'reducer', 'hopper', 'sieve', 'conveyor', 'emitter', 'portal', 'forge', 'sign', 'chest', 'buffer', 'vortex'];
@@ -287,26 +287,25 @@ const ERASE_OPTIONS: { id: EraseTarget; label: string; color: string }[] = [
   { id: 'elements', label: 'Elementos', color: '#22d3ee' },
 ];
 
-// Nube de tres curvas para Vapor y Gas
-function CloudShape({ className, color = 'currentColor' }: { className?: string; color?: string }) {
+function PixelSpriteIcon({ sprite, className }: { sprite: PixelSprite; className?: string }) {
+  const h = sprite.art.length;
+  const w = sprite.art[0].length;
   return (
-    <svg viewBox="0 0 24 24" className={className} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 19C3.8 19 2 17.3 2 15.2C2 13.2 3.5 11.6 5.5 11.4C5.3 8 8 5 11.5 5C14.4 5 16.7 6.9 17.3 9.6C20 9.6 22 11.7 22 14.3C22 16.9 20 19 17.5 19Z" />
+    <svg viewBox={`0 0 ${w} ${h}`} shapeRendering="crispEdges" className={className} aria-hidden="true">
+      {sprite.art.flatMap((row, y) =>
+        row.split('').map((ch, x) => {
+          if (ch === '.') return null;
+          const fill = sprite.palette[ch];
+          if (!fill) return null;
+          return <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={fill} />;
+        })
+      )}
     </svg>
   );
 }
 
 /** Color del dibujo de cada elemento mientras su botón no está seleccionado */
-const ELEMENT_ICON_COLOR: Partial<Record<NonNullable<ToolMode>, string>> = {
-  sand: 'text-[#f5cc47]',
-  water: 'text-[#4fb0f0] fill-current/35',
-  lava: 'text-[#ff7a2f] fill-current/35',
-  leaves: 'text-[#72c95a] fill-current/35',
-  acid: 'text-[#c4ee3a] fill-current/35',
-  steam: 'text-[#a9d3f0] fill-current/35',
-  snow: 'text-[#d8efff]',
-  coal: 'text-[#9e9486]',
-};
+const ELEMENT_ICON_COLOR: Partial<Record<NonNullable<ToolMode>, string>> = {};
 
 interface LogbookItem {
   tool: NonNullable<ToolMode>;
@@ -516,33 +515,8 @@ function ToolIcon({
   eraseTargets: EraseTarget[];
   className?: string;
 }) {
-  if (tool === 'sand') {
-    return (
-      <svg viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
-        <rect x="7" y="1.6" width="2" height="2" rx="0.4" />
-        <rect x="5.75" y="3.9" width="2" height="2" rx="0.4" />
-        <rect x="8.25" y="3.9" width="2" height="2" rx="0.4" />
-        <rect x="4.5" y="6.2" width="2" height="2" rx="0.4" />
-        <rect x="7" y="6.2" width="2" height="2" rx="0.4" />
-        <rect x="9.5" y="6.2" width="2" height="2" rx="0.4" />
-        <rect x="3.25" y="8.5" width="2" height="2" rx="0.4" />
-        <rect x="5.75" y="8.5" width="2" height="2" rx="0.4" />
-        <rect x="8.25" y="8.5" width="2" height="2" rx="0.4" />
-        <rect x="10.75" y="8.5" width="2" height="2" rx="0.4" />
-        <rect x="2" y="10.8" width="2" height="2" rx="0.4" />
-        <rect x="4.5" y="10.8" width="2" height="2" rx="0.4" />
-        <rect x="7" y="10.8" width="2" height="2" rx="0.4" />
-        <rect x="9.5" y="10.8" width="2" height="2" rx="0.4" />
-        <rect x="12" y="10.8" width="2" height="2" rx="0.4" />
-        <rect x="0.75" y="13.1" width="2" height="2" rx="0.4" />
-        <rect x="3.25" y="13.1" width="2" height="2" rx="0.4" />
-        <rect x="5.75" y="13.1" width="2" height="2" rx="0.4" />
-        <rect x="8.25" y="13.1" width="2" height="2" rx="0.4" />
-        <rect x="10.75" y="13.1" width="2" height="2" rx="0.4" />
-        <rect x="13.25" y="13.1" width="2" height="2" rx="0.4" />
-      </svg>
-    );
-  }
+  const pixelSprite = tool ? ELEMENT_PIXEL_SPRITES[tool as FilterElement] : undefined;
+  if (pixelSprite) return <PixelSpriteIcon sprite={pixelSprite} className={className} />;
   if (tool === 'laser') {
     return (
       <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
@@ -565,25 +539,10 @@ function ToolIcon({
     );
   }
   if (tool === 'terrain') {
-    return (
-      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
-        <rect x="1" y="1" width="14" height="14" fill={getFilterColor(terrainElement)} />
-        <path d="M1 1h14l-3 3H4v8l-3 3Z" fill="#fff" opacity="0.35" />
-        <path d="M15 15H1l3-3h8V4l3-3Z" fill="#000" opacity="0.4" />
-      </svg>
-    );
+    return <PixelSpriteIcon sprite={getTerrainPixelSprite(getFilterColor(terrainElement))} className={className} />;
   }
   if (tool === 'drill') {
-    return (
-      <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
-        <g transform="translate(12 12) rotate(-45)">
-          <rect x="-9.2" y="-5.6" width="3.8" height="11.2" rx="0.9" fill="#5e6570" stroke="#181a1f" strokeWidth="1.2" />
-          <path d="M-5.6 -7.8 L14.2 0 L-5.6 7.8 Z" fill="#9ea6b2" stroke="#181a1f" strokeWidth="1.2" strokeLinejoin="round" />
-          <path d="M-3.8 -6.2 L-1.1 5.2 M-0.2 -5.0 L2.3 4.1 M3.4 -3.7 L5.7 2.9 M7.0 -2.3 L9.0 1.7" stroke="#262b33" strokeWidth="1.5" strokeLinecap="round" />
-          <path d="M-4.4 -5.4 L11.8 -0.2" stroke="#e8eef6" strokeWidth="1.15" strokeLinecap="round" opacity="0.9" />
-        </g>
-      </svg>
-    );
+    return <PixelSpriteIcon sprite={TOOL_PIXEL_SPRITES.drill!} className={className} />;
   }
   if (tool === 'conveyor') {
     if (filterElements.length === 0) {
@@ -757,18 +716,7 @@ function ToolIcon({
     );
   }
   if (tool === 'plant') {
-    return (
-      <svg viewBox="0 0 10 10" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="4" y="0" width="2" height="10" fill="#2f6e26" />
-        <rect x="4" y="1" width="1" height="8" fill="#52a842" />
-        <rect x="1" y="2" width="3" height="2" fill="#499839" />
-        <rect x="2" y="2" width="2" height="1" fill="#77cf62" />
-        <rect x="6" y="4" width="3" height="2" fill="#3f8732" />
-        <rect x="6" y="4" width="2" height="1" fill="#77cf62" />
-        <rect x="2" y="7" width="2" height="2" fill="#499839" />
-        <rect x="7" y="1" width="1" height="1" fill="#f07ef7" />
-      </svg>
-    );
+    return <PixelSpriteIcon sprite={TOOL_PIXEL_SPRITES.plant!} className={className} />;
   }
   if (tool === 'reducer') {
     const cells: Array<{ x: number; y: number }> = [];
@@ -795,182 +743,6 @@ function ToolIcon({
     );
   }
   if (tool === 'wall') return <BrickWall className={className} aria-hidden="true" />;
-  if (tool === 'water') return <Droplets className={className} aria-hidden="true" />;
-  if (tool === 'snow') return <Snowflake className={className} aria-hidden="true" />;
-  if (tool === 'lava') return <Flame className={className} aria-hidden="true" />;
-  if (tool === 'steam') return <CloudShape className={className} />;
-  if (tool === 'oil') {
-    return (
-      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
-        <path
-          d="M8 1.5C8 1.5 3 7.1 3 10.3a5 5 0 0 0 10 0C13 7.1 8 1.5 8 1.5Z"
-          fill="#1b1228"
-          stroke="#9c5fd6"
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M5.7 10.3a2.4 2.4 0 0 0 2 2.3"
-          fill="none"
-          stroke="#c38ef5"
-          strokeWidth="1.25"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
-  if (tool === 'mix') {
-    return (
-      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
-        <rect x="7" y="1" width="2" height="2" fill="#ffe066" />
-        <rect x="3" y="4" width="2.2" height="2.2" fill="#5ce8ff" />
-        <rect x="11" y="3" width="2.2" height="2.2" fill="#ff62c8" />
-        <rect x="6.5" y="6.5" width="3" height="3" fill="#ffffff" />
-        <rect x="2" y="10" width="2.4" height="2.4" fill="#ae70ff" />
-        <rect x="6.8" y="11.5" width="2.4" height="2.4" fill="#70f8b2" />
-        <rect x="11.5" y="10" width="2.4" height="2.4" fill="#ff8a68" />
-      </svg>
-    );
-  }
-  if (tool === 'leaves') return <Leaf className={className} aria-hidden="true" />;
-  if (tool === 'coal') return <Gem className={className} aria-hidden="true" />;
-  if (tool === 'rock') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="4" y="3" width="6" height="3" fill="#7d7a76" />
-        <rect x="3" y="5" width="9" height="4" fill="#635e59" />
-        <rect x="2" y="8" width="12" height="5" fill="#4f3d30" />
-        <rect x="4" y="7" width="5" height="3" fill="#746f6a" />
-        <rect x="9" y="6" width="3" height="3" fill="#5b4636" />
-        <rect x="6" y="4" width="2" height="1" fill="#9a9590" />
-        <rect x="5" y="9" width="2" height="2" fill="#c27a3e" />
-        <rect x="10" y="7" width="1" height="2" fill="#d48948" />
-        <rect x="11" y="11" width="1" height="1" fill="#b87333" />
-      </svg>
-    );
-  }
-  if (tool === 'gold') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="3" y="4" width="10" height="8" fill="#c99318" />
-        <rect x="4" y="5" width="8" height="6" fill="#e6b92c" />
-        <rect x="4" y="5" width="7" height="3" fill="#f7d84e" />
-        <rect x="5" y="5" width="3" height="2" fill="#fff09a" />
-        <rect x="2" y="10" width="12" height="3" fill="#a87610" />
-      </svg>
-    );
-  }
-  if (tool === 'quartz') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="6" y="2" width="4" height="3" fill="#ffffff" />
-        <rect x="5" y="4" width="6" height="5" fill="#e8e0f4" />
-        <rect x="3" y="7" width="4" height="6" fill="#cfc8de" />
-        <rect x="9" y="6" width="4" height="7" fill="#dcd6ec" />
-        <rect x="5" y="9" width="6" height="5" fill="#e8dce6" />
-        <rect x="7" y="4" width="2" height="4" fill="#ffffff" />
-      </svg>
-    );
-  }
-  if (tool === 'iron') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="3" y="4" width="10" height="8" fill="#626b7a" />
-        <rect x="4" y="5" width="8" height="6" fill="#8994a6" />
-        <rect x="4" y="5" width="6" height="3" fill="#b5beca" />
-        <rect x="5" y="5" width="3" height="1" fill="#e2e8f0" />
-        <rect x="2" y="10" width="12" height="3" fill="#4f5766" />
-      </svg>
-    );
-  }
-  if (tool === 'copper') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="3" y="4" width="10" height="8" fill="#9c4e24" />
-        <rect x="4" y="5" width="8" height="6" fill="#c96f38" />
-        <rect x="4" y="5" width="6" height="3" fill="#e89c62" />
-        <rect x="5" y="5" width="3" height="1" fill="#f7c89a" />
-        <rect x="2" y="10" width="12" height="3" fill="#7c3c1c" />
-      </svg>
-    );
-  }
-  if (tool === 'obsidian') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="4" y="3" width="8" height="2" fill="#2e131a" />
-        <rect x="3" y="5" width="10" height="5" fill="#170c11" />
-        <rect x="2" y="10" width="12" height="3" fill="#0d070a" />
-        <rect x="4" y="5" width="4" height="3" fill="#4f1c26" />
-        <rect x="5" y="4" width="2" height="1" fill="#8f3646" />
-        <rect x="5" y="5" width="1" height="2" fill="#c96b78" />
-        <rect x="9" y="8" width="3" height="2" fill="#3a161e" />
-        <rect x="10" y="9" width="2" height="1" fill="#6b2532" />
-      </svg>
-    );
-  }
-  if (tool === 'molten_gold' || tool === 'molten_quartz' || tool === 'molten_iron' || tool === 'molten_copper' || tool === 'molten_obsidian') {
-    const [top, mid, bot, hi] =
-      tool === 'molten_gold'
-        ? ['#ffec7a', '#ffc82e', '#d98a10', '#fff7be']
-        : tool === 'molten_quartz'
-          ? ['#ffe4ec', '#f0a6be', '#cf7896', '#fff5f8']
-          : tool === 'molten_iron'
-            ? ['#c86234', '#9e4422', '#6e2a16', '#e07e4a']
-            : tool === 'molten_obsidian'
-              ? ['#b82c2c', '#5e161b', '#1c0a0e', '#f05c4a']
-              : ['#ffd69a', '#ffae66', '#e28842', '#ffebd0'];
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="7" y="2" width="2" height="3" fill={top} />
-        <rect x="5" y="5" width="6" height="3" fill={top} />
-        <rect x="3" y="8" width="10" height="4" fill={mid} />
-        <rect x="4" y="12" width="8" height="2" fill={bot} />
-        <rect x="5" y="8" width="2" height="2" fill={hi} />
-        <rect x="10" y="9" width="2" height="1" fill={hi} />
-      </svg>
-    );
-  }
-  if (tool === 'compost') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="6" y="2" width="3" height="2" fill="#4f9444" />
-        <rect x="4" y="5" width="3" height="3" fill="#3a7531" />
-        <rect x="9" y="4" width="3" height="3" fill="#4f9444" />
-        <rect x="2" y="9" width="4" height="5" fill="#2b5c24" />
-        <rect x="6" y="8" width="4" height="6" fill="#3a7531" />
-        <rect x="10" y="9" width="4" height="5" fill="#234d1d" />
-        <rect x="7" y="10" width="2" height="2" fill="#5da651" />
-      </svg>
-    );
-  }
-  if (tool === 'fertilizer') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="6" y="3" width="3" height="2" fill="#75502d" />
-        <rect x="4" y="6" width="4" height="3" fill="#5a3d22" />
-        <rect x="9" y="5" width="3" height="3" fill="#6b4828" />
-        <rect x="2" y="9" width="4" height="5" fill="#472f19" />
-        <rect x="6" y="8" width="4" height="6" fill="#5a3d22" />
-        <rect x="10" y="9" width="4" height="5" fill="#3b2614" />
-        <rect x="7" y="10" width="2" height="2" fill="#825b36" />
-        <rect x="3" y="11" width="1" height="1" fill="#825b36" />
-      </svg>
-    );
-  }
-  if (tool === 'dry_fertilizer') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="6" y="3" width="3" height="2" fill="#bda37f" />
-        <rect x="4" y="6" width="4" height="3" fill="#a68c6a" />
-        <rect x="9" y="5" width="3" height="3" fill="#b39874" />
-        <rect x="2" y="9" width="4" height="5" fill="#8f7758" />
-        <rect x="6" y="8" width="4" height="6" fill="#a68c6a" />
-        <rect x="10" y="9" width="4" height="5" fill="#7e684c" />
-        <rect x="7" y="10" width="2" height="2" fill="#c9b18e" />
-        <rect x="3" y="11" width="1" height="1" fill="#c9b18e" />
-      </svg>
-    );
-  }
   if (tool === 'sieve') {
     return (
       <svg viewBox="0 0 5 5" shapeRendering="crispEdges" className={className} aria-hidden="true">
@@ -979,43 +751,24 @@ function ToolIcon({
       </svg>
     );
   }
-  if (tool === 'mud') {
-    return (
-      <svg viewBox="0 0 16 16" shapeRendering="crispEdges" className={className} aria-hidden="true">
-        <rect x="2" y="9" width="12" height="5" fill="#76503a" />
-        <rect x="4" y="7" width="5" height="2" fill="#76503a" />
-        <rect x="5" y="10" width="2" height="2" fill="#9a6c46" />
-        <rect x="10" y="11" width="2" height="2" fill="#553523" />
-        <rect x="11" y="5" width="2" height="2" fill="#8a5c36" />
-      </svg>
-    );
-  }
-  if (tool === 'acid') return <FlaskConical className={className} aria-hidden="true" />;
-  if (tool === 'gas') return <CloudShape className={className} color="#9fd62a" />;
-  if (tool === 'hand') return <Hand className={className} aria-hidden="true" />;
-  if (tool === 'selector') return <BoxSelect className={className} aria-hidden="true" />;
+  if (tool === 'hand') return <PixelSpriteIcon sprite={TOOL_PIXEL_SPRITES.hand!} className={className} />;
+  if (tool === 'selector') return <PixelSpriteIcon sprite={TOOL_PIXEL_SPRITES.selector!} className={className} />;
   if (tool === 'object') {
+    const pal = INGOT_PIXEL_PALETTE.gold;
     return (
-      <svg viewBox="0 0 16 16" className={className} aria-hidden="true">
-        <g transform="rotate(-18 8 8)">
-          <rect x="2.5" y="4.5" width="11" height="7" fill="#e2b46d" stroke="#8f6324" strokeWidth="1.2" />
-          <path d="M3.1 5.1H12.9" stroke="#fff0cd" strokeWidth="1" opacity="0.7" />
-        </g>
+      <svg viewBox="0 0 15 9" shapeRendering="crispEdges" className={className} aria-hidden="true">
+        {INGOT_PIXEL_ART.flatMap((row, y) =>
+          row.split('').map((ch, x) =>
+            ch === '.' ? null : <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={pal[ch]} />
+          )
+        )}
       </svg>
     );
   }
   const [left, right] = ERASE_OPTIONS.map((opt) =>
     eraseTargets.includes(opt.id) ? opt.color : ERASE_OPTIONS.find((o) => eraseTargets.includes(o.id))!.color
   );
-  return (
-    <svg viewBox="0 0 12 12" className={className} aria-hidden="true">
-      <path d="M6 1.5L3 4.5L1.5 6L4.5 9H6Z" fill={left} />
-      <path d="M6 1.5L10.5 6L7.5 9H6Z" fill={right} />
-      <path d="M3 4.5L7.5 9" stroke="#141311" strokeWidth="0.8" />
-      <rect x="1.5" y="10" width="4.5" height="1" fill={left} />
-      <rect x="6" y="10" width="4.5" height="1" fill={right} />
-    </svg>
-  );
+  return <PixelSpriteIcon sprite={getEraserPixelSprite(left, right)} className={className} />;
 }
 
 function getActiveToolStyle(id: ToolMode): string {
@@ -1217,7 +970,6 @@ export default function App() {
   const [objectMetal, setObjectMetal] = useState<ForgeMetal>('gold');
   const [objectWidthInput, setObjectWidthInput] = useState(String(DEFAULT_OBJECT_WIDTH));
   const [objectHeightInput, setObjectHeightInput] = useState(String(DEFAULT_OBJECT_HEIGHT));
-  const [forgeShape, setForgeShape] = useState<ForgeShape>('2x3');
   const [forgeMetal, setForgeMetal] = useState<ForgeMetal>('gold');
   const [forgeMenuOpen, setForgeMenuOpen] = useState(false);
   const forgeWrapRef = useRef<HTMLDivElement | null>(null);
@@ -1267,7 +1019,7 @@ export default function App() {
   const [editingSign, setEditingSign] = useState<{ tx: number; ty: number; text: string; fontSize: number } | null>(null);
   const [openChest, setOpenChest] = useState<ChestPopupInfo | null>(null);
   const [openVortex, setOpenVortex] = useState<VortexPopupInfo | null>(null);
-  const [vortexDisplayMode, setVortexDisplayMode] = useState<'both' | 'text' | 'icons'>('both');
+  const [vortexIconsOnly, setVortexIconsOnly] = useState(false);
   const [chestStack, setChestStack] = useState<Array<{ chestKey: string; name: string; parentSnapshot: ChestWorldSnapshot }>>([]);
   const [savedChests, setSavedChests] = useState<ChestTile[]>([]);
   const [selectedSavedChestId, setSelectedSavedChestId] = useState<string | null>(null);
@@ -2098,7 +1850,6 @@ export default function App() {
       } else if (config.tool === 'portal') {
         setTool('portal');
       } else if (config.tool === 'forge') {
-        setForgeShape(config.shape);
         setForgeMetal(config.metal);
         setTool('forge');
       } else if (config.tool === 'sign') {
@@ -2532,14 +2283,22 @@ export default function App() {
             {item.label}
           </span>
         )}
-        {VORTEX_RECIPES.some((r) => r.tool === item.id) && (
-          <span
-            className="absolute top-[2px] right-[2px] min-w-[13px] h-[13px] px-0.5 flex items-center justify-center text-[9px] font-bold font-mono leading-none bg-[#b4832b] text-[#14110b] border border-[#f8d45c] pointer-events-none"
-            aria-label={`${item.label} en inventario`}
-          >
-            {Math.max(stats.inventory[item.id] ?? 0, isChest ? savedChests.length : 0)}
-          </span>
-        )}
+        {VORTEX_RECIPES.some((r) => r.tool === item.id) && (() => {
+          const invCount = Math.max(stats.inventory[item.id] ?? 0, isChest ? savedChests.length : 0);
+          const depleted = !creativeMode && invCount <= 0;
+          return (
+            <span
+              className={`absolute top-[2px] right-[2px] min-w-[13px] h-[13px] px-0.5 flex items-center justify-center text-[9px] font-bold font-mono leading-none border pointer-events-none ${
+                depleted
+                  ? 'bg-[#2a241d] text-[#8d8477] border-[#4a4036]'
+                  : 'bg-[#b4832b] text-[#14110b] border-[#f8d45c]'
+              }`}
+              aria-label={`${item.label} en inventario`}
+            >
+              {invCount}
+            </span>
+          );
+        })()}
         {(item.id === 'drill' || item.id === 'laser') && (
           <span
             className="absolute -bottom-px -left-px min-w-[11px] h-[11px] px-px flex items-center justify-center text-[9px] font-bold font-mono leading-none bg-black text-white pointer-events-none"
@@ -2688,11 +2447,11 @@ export default function App() {
             <ViewportPopup
               anchorRef={objectWrapRef}
               role="dialog"
-              ariaLabel="Tamaño de objeto"
+              ariaLabel="Tamaño de lingote"
               className="w-[184px] bg-[#151618] border border-[#4a4f57] p-2 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-2"
             >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] font-semibold text-[#d5ccbe]">Objeto (px)</span>
+                <span className="text-[11px] font-semibold text-[#d5ccbe]">Lingotes (px)</span>
                 <span className="text-[10px] font-mono tabular-nums text-[#8d8477]">
                   {objectWidth} × {objectHeight}
                 </span>
@@ -2744,7 +2503,7 @@ export default function App() {
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 gap-1" role="group" aria-label="Material del objeto">
+              <div className="grid grid-cols-2 gap-1" role="group" aria-label="Material del lingote">
                 {(Object.keys(FORGE_METAL_META) as ForgeMetal[]).map((id) => (
                   <button
                     key={id}
@@ -2969,14 +2728,6 @@ export default function App() {
               ariaLabel="Receta de la forja"
               className="min-w-[156px] bg-[#151618] border border-[#4a4f57] p-1.5 shadow-[0_14px_30px_rgba(0,0,0,0.65)] flex flex-col gap-1"
             >
-              <span className="text-[10px] text-[#8d8477]">Forma</span>
-              <div className="grid grid-cols-2 gap-1">
-                {(Object.keys(FORGE_SHAPES) as ForgeShape[]).map((id) => (
-                  <button key={id} type="button" aria-pressed={forgeShape === id} onClick={() => setForgeShape(id)} className={choice(forgeShape === id)}>
-                    {FORGE_SHAPES[id].label}
-                  </button>
-                ))}
-              </div>
               <span className="text-[10px] text-[#8d8477]">Material</span>
               <div className="grid grid-cols-2 gap-1">
                 {(Object.keys(FORGE_METAL_META) as ForgeMetal[]).map((id) => (
@@ -4081,7 +3832,6 @@ export default function App() {
               emitterElement={holeWhite ? emitterElement : null}
               terrainElement={terrainElement}
               filterElements={filterElements}
-              forgeShape={forgeShape}
               forgeMetal={forgeMetal}
               hopperMode={hopperMode}
               reducerWidth={reducerWidth}
@@ -4630,7 +4380,7 @@ export default function App() {
       {editingSign && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-          onClick={(e) => {
+          onPointerDown={(e) => {
             if (e.target === e.currentTarget) setEditingSign(null);
           }}
         >
@@ -4770,7 +4520,7 @@ export default function App() {
       {openChest && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-          onClick={(e) => {
+          onPointerDown={(e) => {
             if (e.target === e.currentTarget) setOpenChest(null);
           }}
         >
@@ -5023,33 +4773,15 @@ export default function App() {
       )}
 
       {openVortex && (() => {
-        const renderIngotGrid = (metal: ForgeMetal, shape: ForgeShape) => {
-          const { w, h } = FORGE_SHAPES[shape]; // 2x3 => w:3, h:2 (6 celdas); 4x4 => w:4, h:4 (16 celdas)
-          const meta = FORGE_METAL_META[metal];
-          // Celdas enteras con 1 px de línea entre ellas para poder contar los píxeles
-          const cell = 5;
-          const svgW = w * cell + 1;
-          const svgH = h * cell + 1;
+        const renderIngotIcon = (metal: ForgeMetal) => {
+          const pal = INGOT_PIXEL_PALETTE[metal];
           return (
-            <svg
-              width={svgW}
-              height={svgH}
-              viewBox={`0 0 ${svgW} ${svgH}`}
-              shapeRendering="crispEdges"
-              className="shrink-0"
-              aria-hidden="true"
-            >
-              <rect width={svgW} height={svgH} fill={meta.line} />
-              {Array.from({ length: w * h }, (_, ci) => (
-                <rect
-                  key={ci}
-                  x={(ci % w) * cell + 1}
-                  y={Math.floor(ci / w) * cell + 1}
-                  width={cell - 1}
-                  height={cell - 1}
-                  fill={meta.color}
-                />
-              ))}
+            <svg width="20" height="12" viewBox="0 0 15 9" shapeRendering="crispEdges" className="shrink-0" aria-hidden="true">
+              {INGOT_PIXEL_ART.flatMap((row, y) =>
+                row.split('').map((ch, x) =>
+                  ch === '.' ? null : <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={pal[ch]} />
+                )
+              )}
             </svg>
           );
         };
@@ -5059,18 +4791,16 @@ export default function App() {
             metal,
             label: FORGE_METAL_META[metal].label,
             color: FORGE_METAL_META[metal].color,
-            smallCount: openVortex.ledger[`${metal}_2x3` as VortexLedgerKey] ?? 0,
-            largeCount: openVortex.ledger[`${metal}_4x4` as VortexLedgerKey] ?? 0,
+            count: openVortex.ledger[metal as VortexLedgerKey] ?? 0,
           }))
-          .filter((row) => row.smallCount > 0 || row.largeCount > 0);
+          .filter((row) => row.count > 0);
 
-        const showIcons = vortexDisplayMode !== 'text';
-        const showText = vortexDisplayMode !== 'icons';
+        const showText = !vortexIconsOnly;
 
         return (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-            onMouseDown={(e) => {
+            onPointerDown={(e) => {
               if (e.target === e.currentTarget) setOpenVortex(null);
             }}
           >
@@ -5106,8 +4836,7 @@ export default function App() {
                     <thead>
                       <tr className="bg-[#12100e] text-[#9b9286] border-b border-[#2c2722]">
                         <th className="py-1 px-2 text-left font-medium">Material</th>
-                        <th className="py-1 px-2 text-right font-mono font-medium border-l border-[#2c2722] w-11">2×3</th>
-                        <th className="py-1 px-2 text-right font-mono font-medium border-l border-[#2c2722] w-11">4×4</th>
+                        <th className="py-1 px-2 text-right font-mono font-medium border-l border-[#2c2722] w-16">Cantidad</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -5118,18 +4847,12 @@ export default function App() {
                         >
                           <td className="py-1 px-2">
                             <span className="flex items-center gap-1.5 text-[#ede6da]">
-                              <span
-                                className="w-2.5 h-2.5 border border-white/20 shrink-0"
-                                style={{ backgroundColor: row.color }}
-                              />
+                              {renderIngotIcon(row.metal)}
                               <span>{row.label}</span>
                             </span>
                           </td>
-                          <td className={`py-1 px-2 text-right font-mono tabular-nums border-l border-[#2c2722] ${row.smallCount > 0 ? 'text-[#f8d45c]' : 'text-[#6c645a]'}`}>
-                            {row.smallCount}
-                          </td>
-                          <td className={`py-1 px-2 text-right font-mono tabular-nums border-l border-[#2c2722] ${row.largeCount > 0 ? 'text-[#c4b5fd]' : 'text-[#6c645a]'}`}>
-                            {row.largeCount}
+                          <td className="py-1 px-2 text-right font-mono tabular-nums border-l border-[#2c2722] text-[#f8d45c]">
+                            {row.count}
                           </td>
                         </tr>
                       ))}
@@ -5165,7 +4888,7 @@ export default function App() {
                       <tbody>
                         {visibleVortexRecipes.map((recipe, idx) => {
                           const maxCrafts = recipe.cost.reduce((minAcc, item) => {
-                            const have = openVortex.ledger[`${item.metal}_${item.shape}` as VortexLedgerKey] ?? 0;
+                            const have = openVortex.ledger[item.metal as VortexLedgerKey] ?? 0;
                             return Math.min(minAcc, Math.floor(have / Math.max(1, item.count)));
                           }, Number.POSITIVE_INFINITY);
                           const safeMaxCrafts = Number.isFinite(maxCrafts) ? maxCrafts : 0;
@@ -5180,20 +4903,18 @@ export default function App() {
                             >
                               <td className="py-1 px-2">
                                 <span className="inline-flex items-center gap-1.5 text-[#ede6da] font-medium whitespace-nowrap">
-                                  {showIcons && (
-                                    <ToolIcon
-                                      tool={recipe.tool}
-                                      filterElements={filterElements}
-                                      emitterElement={emitterElement}
-                                      terrainElement={terrainElement}
-                                      hopperMode={hopperMode}
-                                      hopperDirection={hopperDirection}
-                                      reducerWidth={reducerWidth}
-                                      reducerOrientation={reducerOrientation}
-                                      eraseTargets={eraseTargets}
-                                      className="w-3.5 h-3.5 shrink-0"
-                                    />
-                                  )}
+                                  <ToolIcon
+                                    tool={recipe.tool}
+                                    filterElements={filterElements}
+                                    emitterElement={emitterElement}
+                                    terrainElement={terrainElement}
+                                    hopperMode={hopperMode}
+                                    hopperDirection={hopperDirection}
+                                    reducerWidth={reducerWidth}
+                                    reducerOrientation={reducerOrientation}
+                                    eraseTargets={eraseTargets}
+                                    className="w-3.5 h-3.5 shrink-0"
+                                  />
                                   {showText && <span>{recipe.label}</span>}
                                   <span className="font-mono text-[10px] text-[#9b9286] tabular-nums">({owned})</span>
                                 </span>
@@ -5202,20 +4923,15 @@ export default function App() {
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   {recipe.cost.map((item) => {
                                     const meta = FORGE_METAL_META[item.metal];
-                                    const have = openVortex.ledger[`${item.metal}_${item.shape}` as VortexLedgerKey] ?? 0;
-                                    const shapeText = item.shape === '2x3' ? '2×3' : '4×4';
+                                    const have = openVortex.ledger[item.metal as VortexLedgerKey] ?? 0;
                                     return (
                                       <span
-                                        key={`${item.metal}_${item.shape}`}
-                                        title={`${meta.label} ${shapeText} ×${item.count}`}
+                                        key={item.metal}
+                                        title={`${meta.label} ×${item.count}`}
                                         className={`inline-flex items-center gap-1 font-mono text-[10px] whitespace-nowrap ${have >= item.count ? 'text-[#ede6da]' : 'text-[#7c7469]'}`}
                                       >
-                                        {showIcons && renderIngotGrid(item.metal, item.shape)}
-                                        {showText && (
-                                          <span className="font-sans text-[10px]">
-                                            {meta.label} <span className="font-mono text-[#a79e92]">{shapeText}</span>
-                                          </span>
-                                        )}
+                                        {renderIngotIcon(item.metal)}
+                                        {showText && <span className="font-sans text-[10px]">{meta.label}</span>}
                                         <span>×{item.count}</span>
                                       </span>
                                     );
@@ -5258,26 +4974,15 @@ export default function App() {
                 })()}
 
                 <div className="flex items-center justify-center">
-                  <div className="inline-flex border border-[#2c2722] bg-[#12100e] overflow-hidden text-[10px]">
-                    {([
-                      ['text', 'Texto'],
-                      ['icons', 'Iconos'],
-                      ['both', 'Texto + iconos'],
-                    ] as const).map(([mode, label]) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setVortexDisplayMode(mode)}
-                        className={`px-2 py-1 transition-colors border-r last:border-r-0 border-[#2c2722] ${
-                          vortexDisplayMode === mode
-                            ? 'bg-[#2a2335] text-[#ede9fe] font-medium'
-                            : 'text-[#8d8477] hover:text-[#d5cdc1]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-[10px] text-[#c4bdb2] hover:text-[#ede9fe] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={vortexIconsOnly}
+                      onChange={(e) => setVortexIconsOnly(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#a78bfa] cursor-pointer"
+                    />
+                    <span>Solo icono</span>
+                  </label>
                 </div>
               </div>
             </div>

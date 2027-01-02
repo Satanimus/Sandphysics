@@ -3,7 +3,6 @@ import {
   MAX_SIGN_FONT_SIZE,
   MIN_SIGN_FONT_SIZE,
   type Biome,
-  type ForgeShape,
   type HopperDirection,
   type HopperMode,
   type ReducerOrientation,
@@ -134,7 +133,7 @@ export const TILE_CODES = {
   CONVEYOR: 'F', // F<a=←|b=→>[el.el…]       → cinta o filtro si lleva elementos
   HOLE: 'G', // Ga (AN) | Gb<el> (AB)     → agujero negro o agujero blanco
   PORTAL: 'H', // H<a=ent|b=sal><idPar>     → portal enlazado por id numérico
-  FORGE: 'I', // I<empuje><a=2x3|b=4x4><el>.<cargado> → forja 10×10, en su cuadrante inferior izquierdo
+  FORGE: 'I', // I<empuje>c<el>.<cargado> → forja 10×10, en su cuadrante inferior izquierdo (lingote 3×5; legado a/b)
   OCCUPIED: 'J', // J                         → cuadrante ocupado por un objeto mayor
   BOMB: 'K', // K                         → bomba (apagada al cargar)
   SIGN: 'L', // L[~tam.][base64url]         → cartel en capa de fondo (tamaño y texto opcional)
@@ -198,7 +197,7 @@ export type EncodedFixedTile =
   | { kind: 'conveyor'; dir: -1 | 1; filterMats: PaintableMat[] }
   | { kind: 'hole'; mat: PaintableMat | null }
   | { kind: 'portal'; side: 'a' | 'b'; pairId: number }
-  | { kind: 'forge'; dir: HopperDirection; shape: ForgeShape; mat: PaintableMat; count: number }
+  | { kind: 'forge'; dir: HopperDirection; mat: PaintableMat; count: number }
   | { kind: 'gate'; open: boolean }
   | { kind: 'reducer'; width: ReducerWidth; orient: ReducerOrientation }
   | { kind: 'plant'; creative: boolean; segment: number; leavesSpawned: number; spawnedMix: boolean }
@@ -277,7 +276,7 @@ export interface LevelData extends LevelExtras {
 function encodeFixedTile(tile: EncodedFixedTile): string {
   switch (tile.kind) {
     case 'forge':
-      return `${TILE_CODES.FORGE}${HOPPER_DIR_TO_CODE[tile.dir]}${tile.shape === '2x3' ? 'a' : 'b'}${ELEMENT_TO_CODE[tile.mat]}.${tile.count}`;
+      return `${TILE_CODES.FORGE}${HOPPER_DIR_TO_CODE[tile.dir]}c${ELEMENT_TO_CODE[tile.mat]}.${tile.count}`;
     case 'occupied':
       return TILE_CODES.OCCUPIED;
     case 'wall':
@@ -538,13 +537,12 @@ function parseSubToken(
       return;
     }
     case TILE_CODES.FORGE: {
-      const match = /^.([abcd])([ab])(\d+)\.(\d+)$/.exec(raw);
+      const match = /^.([abcd])([abc])(\d+)\.(\d+)$/.exec(raw);
       const mat = match ? CODE_TO_ELEMENT[Number(match[3])] : undefined;
       if (match && mat !== undefined) {
         target.fixed = {
           kind: 'forge',
           dir: CODE_TO_HOPPER_DIR[match[1]],
-          shape: match[2] === 'a' ? '2x3' : '4x4',
           mat,
           count: Number(match[4]),
         };
@@ -782,9 +780,10 @@ export function decodeLevel(rawInput: string): DecodeResult {
       for (const item of extra.slice(1).split(',')) {
         const dash = item.lastIndexOf('-');
         if (dash <= 0) continue;
-        const key = item.slice(0, dash);
+        const rawKey = item.slice(0, dash);
+        const key = rawKey.replace(/_(2x3|4x4|3x5)$/, '');
         const cnt = parseInt(item.slice(dash + 1), 10);
-        if (key && Number.isFinite(cnt) && cnt > 0) ledger[key] = cnt;
+        if (key && Number.isFinite(cnt) && cnt > 0) ledger[key] = (ledger[key] ?? 0) + cnt;
       }
       if (Object.keys(ledger).length > 0) vortexLedger = ledger;
     }

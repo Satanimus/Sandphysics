@@ -65,7 +65,7 @@ export interface RigidObject {
   sleeping: boolean;
   sleepTimer: number;
   ingotMetal?: ForgeMetal;
-  ingotShape?: ForgeShape;
+  isIngot?: boolean;
 }
 
 export type FilterElement =
@@ -101,8 +101,6 @@ export type HopperMode = 'solid' | 'liquid' | 'gas' | 'sieve';
 
 export type EraseTarget = 'walls' | 'elements';
 
-export type ForgeShape = '2x3' | '4x4';
-
 export const DEFAULT_SIGN_FONT_SIZE = 3;
 export const MIN_SIGN_FONT_SIZE = 2;
 export const MAX_SIGN_FONT_SIZE = 16;
@@ -120,7 +118,7 @@ export type PickedBlockConfig =
   | { tool: 'hopper'; mode: Exclude<HopperMode, 'sieve'> }
   | { tool: 'emitter'; element: FilterElement | null }
   | { tool: 'portal' }
-  | { tool: 'forge'; shape: ForgeShape; metal: ForgeMetal; dir: HopperDirection }
+  | { tool: 'forge'; metal: ForgeMetal; dir: HopperDirection }
   | { tool: 'sign' }
   | { tool: 'gate'; open: boolean }
   | { tool: 'reducer'; width: ReducerWidth; orient: ReducerOrientation }
@@ -134,10 +132,60 @@ export const FORGE_METAL_META: Record<ForgeMetal, { label: string; color: string
   quartz: { label: 'Cuarzo', color: '#e8e0f4', line: '#6d5e80' },
 };
 
-/** `w` × `h` del objeto que sale de la forja */
-export const FORGE_SHAPES: Record<ForgeShape, { w: number; h: number; label: string }> = {
-  '2x3': { w: 3, h: 2, label: '2 × 3' },
-  '4x4': { w: 4, h: 4, label: '4 × 4' },
+/** Medida única de los lingotes forjados: 3 de alto × 5 de ancho */
+export const INGOT_WIDTH = 5;
+export const INGOT_HEIGHT = 3;
+export const INGOT_AREA = INGOT_WIDTH * INGOT_HEIGHT;
+
+export const INGOT_PIXEL_ART: readonly string[] = [
+  '.BBBBBBBBBBBBB.',
+  'BHHHHHHHHHHHHSB',
+  'BHGGGGGGGGGGRSB',
+  'BHGMMMDMMMDMRSB',
+  'BHGMMDMMMDMMRSB',
+  'BHGMDMMMDMMMRSB',
+  'BHGRRRRRRRRRRSB',
+  'BSSSSSSSSSSSSSB',
+  '.BBBBBBBBBBBBB.',
+];
+
+export const INGOT_PIXEL_PALETTE: Record<ForgeMetal, Record<string, string>> = {
+  gold: {
+    B: '#1e1202',
+    H: '#fff199',
+    R: '#ffe066',
+    D: '#fff5b8',
+    M: '#e8b52c',
+    G: '#8c5d06',
+    S: '#a6710a',
+  },
+  copper: {
+    B: '#1c0b03',
+    H: '#ffbc8c',
+    R: '#f09c62',
+    D: '#ffd2ae',
+    M: '#cc743c',
+    G: '#6b3010',
+    S: '#853c15',
+  },
+  iron: {
+    B: '#0e1319',
+    H: '#e4edf5',
+    R: '#c2cdd8',
+    D: '#f0f6fc',
+    M: '#929dac',
+    G: '#434b57',
+    S: '#586270',
+  },
+  quartz: {
+    B: '#1e1629',
+    H: '#ffffff',
+    R: '#f2ecfc',
+    D: '#ffffff',
+    M: '#ded4ee',
+    G: '#7d6c96',
+    S: '#9c8ab5',
+  },
 };
 
 export type HopperDirection = 'up' | 'down' | 'left' | 'right';
@@ -218,8 +266,8 @@ export const DEFAULT_EXACT_BRUSH_SIZE = 10;
 
 export const MIN_OBJECT_SIZE = 1;
 export const MAX_OBJECT_SIZE = 40;
-export const DEFAULT_OBJECT_WIDTH = 2;
-export const DEFAULT_OBJECT_HEIGHT = 3;
+export const DEFAULT_OBJECT_WIDTH = INGOT_WIDTH;
+export const DEFAULT_OBJECT_HEIGHT = INGOT_HEIGHT;
 
 export const CHEST_SIZE = 10;
 export const BUFFER_SIZE = 20;
@@ -253,7 +301,7 @@ export interface ChestNavItem {
 export const VORTEX_SIZE = 20;
 export const VORTEX_ACTION_SIZE = 30;
 
-export type VortexLedgerKey = `${ForgeMetal}_${ForgeShape}`;
+export type VortexLedgerKey = ForgeMetal;
 export type VortexLedger = Partial<Record<VortexLedgerKey, number>>;
 
 export type VortexInventory = Partial<Record<ToolMode, number>>;
@@ -269,7 +317,6 @@ export interface VortexPopupInfo {
 
 export interface VortexRecipeCostItem {
   metal: ForgeMetal;
-  shape: ForgeShape;
   count: number;
 }
 
@@ -288,104 +335,104 @@ export const VORTEX_RECIPES: ReadonlyArray<VortexRecipe> = [
     label: 'Tolva',
     tool: 'hopper',
     outputCount: 1,
-    cost: [{ metal: 'quartz', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'quartz', count: 1 }],
   },
   {
     id: 'chest',
     label: 'Cofre',
     tool: 'chest',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'bomb',
     label: 'Bomba',
     tool: 'bomb',
     outputCount: 1,
-    cost: [{ metal: 'copper', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'copper', count: 1 }],
   },
   {
     id: 'forge',
     label: 'Forja',
     tool: 'forge',
     outputCount: 1,
-    cost: [{ metal: 'iron', shape: '4x4', count: 1 }],
+    cost: [{ metal: 'iron', count: 1 }],
   },
   {
     id: 'wall',
     label: 'Muro',
     tool: 'wall',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'laser',
     label: 'Láser',
     tool: 'laser',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'gate',
     label: 'Compuerta',
     tool: 'gate',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'reducer',
     label: 'Reductor',
     tool: 'reducer',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'sieve',
     label: 'Tamiz',
     tool: 'sieve',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'conveyor',
     label: 'Cinta',
     tool: 'conveyor',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'emitter',
     label: 'Agujero',
     tool: 'emitter',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'portal',
     label: 'Portal',
     tool: 'portal',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'sign',
     label: 'Cartel',
     tool: 'sign',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'buffer',
     label: 'Buffer',
     tool: 'buffer',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
   {
     id: 'vortex',
     label: 'Vórtice',
     tool: 'vortex',
     outputCount: 1,
-    cost: [{ metal: 'gold', shape: '2x3', count: 1 }],
+    cost: [{ metal: 'gold', count: 1 }],
   },
 ];
